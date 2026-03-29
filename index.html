@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>基于TDM的直接Xa因子抑制剂围手术期手术时机智能决策系统 v2</title>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@300;400;500;600;700;900&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#f0f2f7;--card:#fff;--card-alt:#f8fafc;--border:#e2e8f0;--border-focus:#93c5fd;
+  --text:#1e293b;--text-2:#475569;--text-3:#94a3b8;
+  --blue:#2563eb;--blue-bg:#eff6ff;--blue-border:#bfdbfe;
+  --green:#16a34a;--green-bg:#f0fdf4;--green-border:#bbf7d0;
+  --amber:#d97706;--amber-bg:#fffbeb;--amber-border:#fde68a;
+  --red:#dc2626;--red-bg:#fef2f2;--red-border:#fecaca;
+  --purple:#7c3aed;--purple-bg:#f5f3ff;--purple-border:#c4b5fd;
+  --radius:10px;--radius-lg:14px;
+}
+body{font-family:'Noto Sans SC',-apple-system,'Segoe UI',sans-serif;background:var(--bg);color:var(--text);line-height:1.6;-webkit-font-smoothing:antialiased}
+#root{min-height:100vh}
+@media print{.no-print{display:none!important}.print-break{page-break-before:always}}
+@keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.3}}
+@keyframes shimmer{0%{background-position:-200% 0}100%{background-position:200% 0}}
+.fade-in{animation:fadeIn .4s ease-out}
+.ai-loading span{animation:pulse 1.4s ease-in-out infinite;font-size:18px}
+.ai-loading span:nth-child(2){animation-delay:.2s}
+.ai-loading span:nth-child(3){animation-delay:.4s}
+.shimmer{background:linear-gradient(90deg,var(--card-alt) 25%,#e8ecf4 50%,var(--card-alt) 75%);background-size:200% 100%;animation:shimmer 1.5s infinite}
+input:focus,select:focus{border-color:var(--border-focus)!important;box-shadow:0 0 0 3px rgba(37,99,235,.08)!important}
+@media(max-width:768px){
+  .grid-5{grid-template-columns:1fr 1fr!important}
+  .grid-3{grid-template-columns:1fr!important}
+  .grid-2{grid-template-columns:1fr!important}
+  .grid-4{grid-template-columns:1fr 1fr!important}
+  .header-title{font-size:18px!important}
+}
+</style>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useMemo,useCallback,useEffect,useRef}=React;
+
+// ═══════════════════════════════════════════════════════════════════
+// DATA LAYER
+// ═══════════════════════════════════════════════════════════════════
+
+// Population PK adjustment factors by ethnicity
+// Each parameter (CL/F ratio, V/F ratio) is traced to a specific study with the original reported value
+const POPULATIONS={
+  western:{label:"欧美人群 (Western/Caucasian)",desc:"基于欧美III期临床试验数据建模（参考群体）",
+    adj:{
+      rivaroxaban:{cl:1.0,v:1.0,params:[
+        {param:"CL/F",value:"6.45-7.64 L/h (NVAF群体典型值)",ratio:"1.00 (参考)",src:"Mueck W, et al. Clin Pharmacokinet. 2014;53(1):1-16",note:"利伐沙班全球整合PopPK模型，基于ROCKET-AF等III期数据"},
+        {param:"V/F",value:"~50 L (70kg受试者)",ratio:"1.00 (参考)",src:"Willmann S, et al. CPT Pharmacometrics Syst Pharmacol. 2018;7:309-320",note:"跨人群整合PopPK分析"}
+      ]},
+      apixaban:{cl:1.0,v:1.0,params:[
+        {param:"CL/F",value:"4.35 L/h (典型VTE患者)",ratio:"1.00 (参考)",src:"Byon W, et al. CPT Pharmacometrics Syst Pharmacol. 2017;6:340-349",note:"VTE治疗群体PopPK，参考受试者: 60岁非亚洲男性85kg CrCl=100"},
+        {param:"V/F (Vc)",value:"32.1 L",ratio:"1.00 (参考)",src:"Frost C, et al. J Clin Pharmacol. 2014;54(6):600-617",note:"NVAF PopPK (Phase I-III), ARISTOTLE数据"}
+      ]},
+      edoxaban:{cl:1.0,v:1.0,params:[
+        {param:"CL/F",value:"~21 L/h (非肾+肾清除，CrCl=80典型值)",ratio:"1.00 (参考)",src:"Krekels EH, et al. Clin Pharmacokinet. 2016;55(9):1079-1090",note:"ENGAGE AF-TIMI 48 PopPK，21222例NVAF"},
+        {param:"V/F (Vc)",value:"~107 L",ratio:"1.00 (参考)",src:"Niebecker R, et al. Br J Clin Pharmacol. 2015;80(6):1374-1387",note:"Hokusai-VTE PopPK，3707例DVT/PE患者"}
+      ]}
+    },
+    src:"PAUSE Trial; ARISTOTLE Trial; ENGAGE AF-TIMI 48 原始群体"},
+  chinese:{label:"中国人群 (Chinese)",desc:"基于中国多中心PopPK研究校正",
+    adj:{
+      rivaroxaban:{cl:0.76,v:1.03,params:[
+        {param:"CL/F",value:"5.79 L/h (中国NVAF典型值) vs 欧美7.64 → 比值=0.76",ratio:"0.76",src:"Zhang F, Chen X, et al. Clin Pharmacokinet. 2022;61:881-893",note:"150例中国NVAF五中心前瞻性研究(Alfalfa-RIVAAF-PPK)，HPLC-MS/MS测定，CL/F=5.79L/h(RSE 4.4%)"},
+        {param:"V/F",value:"51.5 L (中国NVAF) vs 欧美~50 → 比值≈1.03",ratio:"1.03",src:"Zhang F, Chen X, et al. Clin Pharmacokinet. 2022;61:881-893",note:"同上研究，V/F=51.5L(RSE 5.0%)，与欧美群体相近"},
+        {param:"临床意义",value:"15mg中国 ≈ 20mg欧美暴露量",ratio:"—",src:"Liu XQ, et al. Acta Pharmacol Sin. 2022;43:2723-2734",note:"195例中国NVAF PopPK/PD，Monte Carlo模拟证实剂量等效性"}
+      ]},
+      apixaban:{cl:0.87,v:0.90,params:[
+        {param:"CL/F",value:"3.37 L/h (中国健康人群) vs 欧美~3.87 → 比值≈0.87",ratio:"0.87",src:"Cui Y, et al. Curr Drug Metab. 2024 (中国整合PopPK/PD)",note:"181例中国健康志愿者，2877个浓度数据，ABCG2基因为显著协变量"},
+        {param:"V/F",value:"28.2 L (中国) vs 欧美~32.1 → 比值≈0.88",ratio:"0.88",src:"Cui Y, et al. Curr Drug Metab. 2024",note:"单室模型，体重和食物为协变量；V/F略低可能与亚洲体型相关"},
+        {param:"PK/PD一致性",value:"anti-FXa线性关系一致",ratio:"—",src:"Wang Y, et al. Drug Des Devel Ther. 2013;7:1401-1411",note:"12例中国健康受试者，PK/PD特征与非亚洲人群一致，不需种族调整"}
+      ]},
+      edoxaban:{cl:0.92,v:1.05,params:[
+        {param:"CL/F",value:"亚洲亚组总CL略低(约8%↓)；亚洲出血风险曲线更陡",ratio:"0.92",src:"Chao TF, et al. J Am Coll Cardiol. 2019;73(20):2541-2550",note:"ENGAGE AF-TIMI 48亚洲亚组分析，相同浓度下亚洲人出血/ICH风险更高"},
+        {param:"V/F (Vc)",value:"亚洲患者Vc增加约5%(体重校正后残余效应)",ratio:"1.05",src:"Krekels EH, et al. Clin Pharmacokinet. 2016;55(9):1079-1090",note:"ENGAGE PopPK亚洲种族协变量效应"}
+      ]}
+    },
+    src:"Zhang F 2022 Clin Pharmacokinet; Liu XQ 2022 Acta Pharm Sin; Cui Y 2024 Curr Drug Metab"},
+  japanese:{label:"日本人群 (Japanese)",desc:"基于日本PopPK研究及J-ROCKET AF校正",
+    adj:{
+      rivaroxaban:{cl:0.75,v:0.90,params:[
+        {param:"CL/F",value:"日本NVAF中CL/F约为欧美的75% → J-ROCKET AF采用15mg而非20mg",ratio:"0.75",src:"Kaneko M, et al. Drug Metab Pharmacokinet. 2013;28(4):321-331",note:"基于模型的日本III期剂量选择验证，15mg日本≈20mg欧美"},
+        {param:"V/F",value:"V/F约为欧美的90%(体型差异贡献)",ratio:"0.90",src:"Hori M, et al. Circ J. 2012;76(9):2104-2111",note:"J-ROCKET AF主研究PK亚组，1280例日本NVAF"}
+      ]},
+      apixaban:{cl:0.85,v:0.92,params:[
+        {param:"CL/F",value:"日本患者CL较全球群体低约15% → 暴露高约18%",ratio:"0.85",src:"Yamahira N, et al. Clin Pharmacol Drug Dev. 2018;7(8):810-817",note:"健康日本人vs高加索人配对比较(年龄/体重/吸烟匹配)，4剂量水平"},
+        {param:"V/F",value:"Vc约低8%",ratio:"0.92",src:"Frost C, et al. J Clin Pharmacol. 2014;54(6):600-617",note:"NVAF Phase I-III PopPK分析中亚洲种族效应"}
+      ]},
+      edoxaban:{cl:0.95,v:1.08,params:[
+        {param:"CL/F",value:"CL/F=28.2L/h (日本AF典型值，CrCl=61.8)",ratio:"~0.95 vs 全球",src:"Hayakawa M, et al. J Pharm Health Care Sci. 2025;11:38",note:"131例日本AF真实世界PPK，CrCl为唯一显著协变量"},
+        {param:"V/F",value:"亚洲患者Vc增加22.6%（Hokusai-VTE PopPK种族协变量）",ratio:"1.08 (体重校正后残余)",src:"Niebecker R, et al. Br J Clin Pharmacol. 2015;80(6):1374-1387",note:"Hokusai-VTE PopPK 3707例，亚洲种族对Vc有显著效应"}
+      ]}
+    },
+    src:"J-ROCKET AF (Kaneko 2013, Hori 2012); Yamahira 2018; Hayakawa 2025"},
+  asian_other:{label:"其他亚洲人群 (Other Asian)",desc:"基于亚洲汇总PopPK系统综述数据",
+    adj:{
+      rivaroxaban:{cl:0.74,v:0.89,params:[
+        {param:"CL/F",value:"亚洲NVAF汇总CL/F 4.46-5.98 L/h vs 欧美6.45-7.64 → 中位比值≈0.74",ratio:"0.74",src:"Liu XQ, Li ZR, et al. Pharmaceutics. 2023;15(2):588",note:"系统综述: 24项PopPK研究(10项亚洲/11项欧美/3项儿科)，CL/F差异31-43%"},
+        {param:"V/F",value:"亚洲群体V/F约低11%(体型差异主导)",ratio:"0.89",src:"Liu XQ, et al. Pharmaceutics. 2023;15(2):588",note:"同上综述，V/F差异主要由体重/LBM差异解释"}
+      ]},
+      apixaban:{cl:0.86,v:0.91,params:[
+        {param:"CL/F",value:"亚洲种族CL低约14%，AUC约高20%",ratio:"0.86",src:"Byon W, et al. CPT Pharmacometrics Syst Pharmacol. 2017;6:340-349",note:"VTE PopPK Phase I-III整合分析，亚洲种族效应<25%，不认为有临床显著性"},
+        {param:"V/F",value:"亚洲种族Vc约低9%",ratio:"0.91",src:"Frost C, et al. J Clin Pharmacol. 2014;54(6):600-617",note:"NVAF PopPK，亚洲种族CL影响<15%，FDA标签认为无需剂量调整"}
+      ]},
+      edoxaban:{cl:0.93,v:1.06,params:[
+        {param:"CL/F",value:"亚洲亚组CL略低 + Vc增加22.6%",ratio:"0.93",src:"Niebecker R, et al. Br J Clin Pharmacol. 2015;80(6):1374-1387",note:"Hokusai-VTE PopPK，亚洲种族对Vc有统计学显著效应"},
+        {param:"临床意义",value:"亚洲人群出血风险曲线更陡",ratio:"—",src:"Chao TF, et al. J Am Coll Cardiol. 2019;73(20):2541-2550",note:"ENGAGE AF-TIMI 48亚洲亚组，相同浓度下ICH风险更高"}
+      ]}
+    },
+    src:"Liu XQ Pharmaceutics 2023系统综述; Hokusai-VTE亚洲亚组; Chao 2019 JACC"},
+};
+
+const PK={
+  rivaroxaban:{name:"利伐沙班 Rivaroxaban",baseCL:6,baseV:50,ka:1.5,renalF:.33,tmax:2.5,hlR:[5,13],
+    metab:"CYP3A4/CYP2J2 + P-gp",hepatic:"肝代谢约2/3，Child-Pugh B/C禁用",
+    doses:[
+      {l:"10mg qd",d:10,tau:24,F:1},{l:"15mg qd",d:15,tau:24,F:.66},
+      {l:"15mg bid(随餐)",d:15,tau:12,F:1},{l:"20mg qd(随餐)",d:20,tau:24,F:1},
+      {l:"2.5mg bid",d:2.5,tau:12,F:1}
+    ],
+    getCL(cr,w,a,pop){
+      let c=this.baseCL*Math.pow(cr/100,.35)*Math.pow(w/70,.5);
+      if(a>75)c*=.85;
+      c*=POPULATIONS[pop].adj.rivaroxaban.cl;
+      return c;
+    },
+    getV(w,pop){return this.baseV*Math.pow(w/70,.8)*POPULATIONS[pop].adj.rivaroxaban.v}
+  },
+  apixaban:{name:"阿哌沙班 Apixaban",baseCL:3.3,baseV:21,ka:0.8,renalF:.27,tmax:3,hlR:[8,15],
+    metab:"CYP3A4 (主要) + CYP1A2/2C8/2C9/2C19/2J2 + P-gp/BCRP",hepatic:"多通道消除，轻度肝损可用",
+    doses:[
+      {l:"5mg bid",d:5,tau:12,F:.50},{l:"2.5mg bid",d:2.5,tau:12,F:.50},
+      {l:"10mg bid(VTE治疗)",d:10,tau:12,F:.50}
+    ],
+    getCL(cr,w,a,pop){
+      let nr=2.5,r=0.015*cr;// non-renal + renal component
+      let c=(nr+r)*Math.pow(w/70,.35);
+      if(a>75)c*=.88;if(a>80)c*=.92;// additional age effect
+      c*=POPULATIONS[pop].adj.apixaban.cl;
+      return c;
+    },
+    getV(w,pop){return this.baseV*Math.pow(w/70,.6)*POPULATIONS[pop].adj.apixaban.v}
+  },
+  edoxaban:{name:"艾多沙班 Edoxaban",baseCL:21,baseV:107,ka:1,renalF:.50,tmax:1.5,hlR:[10,14],
+    metab:"P-gp (主要) + CES1水解 + CYP3A4 (次要)",hepatic:"50%肾排泄，轻-中度肝损可用",
+    doses:[
+      {l:"60mg qd",d:60,tau:24,F:.62},{l:"30mg qd",d:30,tau:24,F:.62},
+      {l:"15mg qd",d:15,tau:24,F:.72}
+    ],
+    getCL(cr,w,a,pop){
+      let r=10.5*(cr/100),n=10.5;
+      if(w<60)n*=.85;
+      let c=(r+n)*POPULATIONS[pop].adj.edoxaban.cl;
+      return c;
+    },
+    getV(w,pop){return this.baseV*Math.pow(w/70,.75)*POPULATIONS[pop].adj.edoxaban.v}
+  },
+};
+
+// Drug interaction database — each entry traces effect magnitude & decision impact to specific evidence
+const DDI={
+  rivaroxaban:{
+    strong_inhibitor:{label:"强CYP3A4/P-gp抑制剂",examples:"酮康唑、伊曲康唑、伏立康唑、利托那韦、克拉霉素",effect:"AUC↑约160%(酮康唑400mg)",factor:2.6,warn:"high",
+      action:"围手术期决策影响：模型预测浓度可能低估实际暴露约2.6倍。建议以实测anti-Xa为准；若无法实测，安全阈值应大幅降低或延长等待时间至≥5个半衰期",
+      src:"Mueck W, et al. Br J Clin Pharmacol. 2013;76(Suppl 1):152-162 (酮康唑200mg AUC↑82%, 400mg CL/F↓61%); FDA Clinical Pharmacology Review NDA 022406 (利托那韦/酮康唑合用AUC 2.6倍); Xarelto FDA标签§7.2"},
+    moderate_inhibitor:{label:"中等CYP3A4/P-gp抑制剂",examples:"红霉素、氟康唑、地尔硫卓、决奈达隆、胺碘酮",effect:"AUC↑约30-54%",factor:1.4,warn:"medium",
+      action:"围手术期决策影响：预测浓度可能低估约30-50%。临近阈值时建议实测确认",
+      src:"Mueck W, et al. Br J Clin Pharmacol. 2013;76(S1):152-162 (红霉素AUC↑34%, 氟康唑AUC↑42%, 克拉霉素AUC↑54%); EHRA 2021 Table 5"},
+    strong_inducer:{label:"强CYP3A4/P-gp诱导剂",examples:"利福平、卡马西平、苯妥英、圣约翰草",effect:"AUC↓约50%",factor:0.5,warn:"high",
+      action:"围手术期决策影响：模型可能高估实际浓度约2倍。可能过早判定'可安全手术'，而实际抗凝效力已不足。合用期间利伐沙班疗效不可靠，不推荐合用",
+      src:"Xarelto FDA标签§7.3 (利福平合用AUC↓50%); EHRA 2021: 不推荐合用强诱导剂"},
+    antiplatelet:{label:"抗血小板药物",examples:"阿司匹林、氯吡格雷、替格瑞洛",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"medium",
+      action:"围手术期决策影响：不改变药物浓度预测，但出血风险叠加。COMPASS研究(2.5mg bid+ASA)大出血率3.1% vs 单用1.9%。建议高风险手术采用更保守的阈值",
+      src:"Eikelboom JW, et al. N Engl J Med. 2017;377:1319-30 (COMPASS); EHRA 2021 §4.2.6"},
+    nsaid:{label:"NSAIDs",examples:"布洛芬、双氯芬酸、塞来昔布",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"low",
+      action:"围手术期决策影响：不改变浓度预测。增加消化道出血风险，术前建议同时停用NSAIDs",
+      src:"EHRA 2021 §4.2.6; Xarelto FDA标签§7.4"},
+  },
+  apixaban:{
+    strong_inhibitor:{label:"强CYP3A4/P-gp双重抑制剂",examples:"酮康唑、伊曲康唑、利托那韦",effect:"AUC↑约100%",factor:2.0,warn:"high",
+      action:"围手术期决策影响：预测浓度可能低估约2倍。FDA标签建议合用时减量至2.5mg bid。如患者已减量，模型应使用减量后剂量计算；如未减量，浓度预测需×2",
+      src:"Eliquis FDA标签§7 (酮康唑合用AUC↑99%); Frost C, et al. J Clin Pharmacol. 2015;55:444-59"},
+    moderate_inhibitor:{label:"中等CYP3A4或P-gp抑制剂",examples:"地尔硫卓、萘普生、红霉素、氟康唑",effect:"AUC↑约40%(地尔硫卓)",factor:1.4,warn:"medium",
+      action:"围手术期决策影响：预测浓度可能低估约40%。阿哌沙班多通道消除使DDI影响相对温和，但临近阈值时建议实测确认",
+      src:"Frost C, et al. J Clin Pharmacol. 2015;55(4):444-459 (地尔硫卓360mg AUC↑40%, Cmax↑31%); EHRA 2021 Table 5"},
+    strong_inducer:{label:"强CYP3A4/P-gp诱导剂",examples:"利福平、卡马西平、苯妥英",effect:"AUC↓约54%",factor:0.46,warn:"high",
+      action:"围手术期决策影响：模型可能高估浓度约2倍。合用期间抗凝效力不充分，不推荐合用",
+      src:"Eliquis FDA标签§7 (利福平合用AUC↓54%); EHRA 2021: 避免合用"},
+    antiplatelet:{label:"抗血小板药物",examples:"阿司匹林、氯吡格雷、替格瑞洛",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"medium",
+      action:"围手术期决策影响：不改变浓度预测。ARISTOTLE研究中合用ASA组大出血率更高。建议术前评估双联或三联方案的必要性",
+      src:"Alexander JH, et al. Circulation. 2014;130:1541-50 (ARISTOTLE ASA亚组); EHRA 2021"},
+    nsaid:{label:"NSAIDs",examples:"布洛芬、双氯芬酸",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"low",
+      action:"围手术期决策影响：不改变浓度预测，增加出血风险",
+      src:"EHRA 2021 §4.2.6; Eliquis FDA标签"},
+  },
+  edoxaban:{
+    pgp_inhibitor:{label:"P-gp抑制剂",examples:"维拉帕米、奎尼丁、决奈达隆、环孢素",effect:"AUC↑约40-73%",factor:1.5,warn:"high",
+      action:"围手术期决策影响：预测浓度可能低估约50%。Lixiana说明书建议合用时减量至30mg qd。如患者已减量需据此计算；未减量则浓度预测×1.5",
+      src:"Lixiana/Savaysa FDA标签§7.1 (维拉帕米↑53%,奎尼丁↑77%); Parasrampuria DA. Clin Pharmacokinet. 2016;55:641-55"},
+    moderate_inhibitor:{label:"中等P-gp抑制剂",examples:"胺碘酮、红霉素",effect:"AUC↑约15-30%",factor:1.15,warn:"medium",
+      action:"围手术期决策影响：轻度影响，通常不改变停药策略。胺碘酮合用时暴露增加约40%但ENGAGE研究中未要求减量",
+      src:"Mendell J, et al. J Clin Pharmacol. 2013;53:228-36; EHRA 2021 Table 5"},
+    strong_inducer:{label:"强P-gp诱导剂",examples:"利福平",effect:"AUC↓约35%",factor:0.65,warn:"medium",
+      action:"围手术期决策影响：模型可能高估浓度约35%。不推荐合用",
+      src:"Lixiana FDA标签§7.2 (利福平合用AUC↓35%); EHRA 2021"},
+    ppi:{label:"质子泵抑制剂(PPI)",examples:"奥美拉唑、兰索拉唑、泮托拉唑",effect:"生物利用度↓约24%",factor:0.76,warn:"low",
+      action:"围手术期决策影响：合用PPI实际浓度可能低于模型预测约24%。对围手术期安全性方向有利（浓度下降更快），但需注意可能影响抗凝充分性",
+      src:"Edwina AE, et al. Drugs Aging. 2023 (老年frail PPK: PPI使F降低24%); 比利时鲁汶大学老年PopPK研究"},
+    antiplatelet:{label:"抗血小板药物",examples:"阿司匹林、氯吡格雷",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"medium",
+      action:"围手术期决策影响：不改变浓度预测，叠加出血风险",
+      src:"ENGAGE AF-TIMI 48亚组分析; EHRA 2021"},
+    nsaid:{label:"NSAIDs",examples:"布洛芬、双氯芬酸",effect:"叠加出血风险(非PK交互)",factor:1.0,warn:"low",
+      action:"围手术期决策影响：不改变浓度预测，增加出血风险",
+      src:"EHRA 2021 §4.2.6"},
+  }
+};
+
+// Hepatic impairment rules
+const HEPATIC={
+  none:{label:"无肝功能损害",cp:"N/A"},
+  a:{label:"Child-Pugh A (轻度)",cp:"5-6分"},
+  b:{label:"Child-Pugh B (中度)",cp:"7-9分"},
+  c:{label:"Child-Pugh C (重度)",cp:"10-15分"},
+};
+const HEPATIC_RULES={
+  rivaroxaban:{
+    none:{ok:true,msg:""},
+    a:{ok:true,msg:"轻度肝损(CP-A)：利伐沙班PK改变不显著，可正常使用。但凝血因子合成可能受损，出血风险需额外评估。",clAdj:0.95},
+    b:{ok:false,msg:"⛔ 禁忌：利伐沙班在Child-Pugh B级肝损患者中禁用。AUC增加约127%，出血风险显著增高。",src:"FDA/EMA标签; EHRA 2021"},
+    c:{ok:false,msg:"⛔ 禁忌：利伐沙班在Child-Pugh C级肝损患者中禁用。",src:"FDA/EMA标签"},
+  },
+  apixaban:{
+    none:{ok:true,msg:""},
+    a:{ok:true,msg:"轻度肝损(CP-A)：阿哌沙班PK无显著改变，可正常使用。",clAdj:1.0},
+    b:{ok:true,msg:"⚠ 中度肝损(CP-B)：阿哌沙班说明书未禁用但建议谨慎。AUC可能升高，凝血因子合成下降叠加出血风险。",clAdj:0.80,src:"ARISTOTLE排除标准; FDA标签"},
+    c:{ok:false,msg:"⛔ 禁忌：阿哌沙班在Child-Pugh C级肝损患者中禁用（无临床数据）。",src:"FDA标签"},
+  },
+  edoxaban:{
+    none:{ok:true,msg:""},
+    a:{ok:true,msg:"轻度肝损(CP-A)：艾多沙班PK无显著改变。",clAdj:1.0},
+    b:{ok:true,msg:"⚠ 中度肝损(CP-B)：艾多沙班说明书未禁用，但肝功能相关凝血异常可能影响出血风险评估。",clAdj:0.90,src:"ENGAGE AF-TIMI 48排除标准"},
+    c:{ok:false,msg:"⛔ 禁忌：艾多沙班在Child-Pugh C级肝损患者中禁用。",src:"FDA标签"},
+  },
+};
+
+// Renal impairment rules — drug-specific contraindications and dose warnings
+// Based on FDA labels, EHRA 2021, ENGAGE AF-TIMI 48
+const RENAL_RULES={
+  rivaroxaban:{
+    // CrCl thresholds and corresponding rules
+    check(crcl,doseLabel){
+      if(crcl<15) return{ok:false,level:"contraindication",
+        msg:"⛔ 禁忌：利伐沙班在CrCl<15 mL/min患者中不推荐使用（无充分临床数据）。",
+        src:"Xarelto FDA标签§2.3; EHRA 2021 Table 3; StatPearls 2023"};
+      if(crcl<30) return{ok:true,level:"severe_warning",
+        msg:"⚠ 重度肾功能不全(CrCl 15-29)：利伐沙班AUC较正常增加约64%。NVAF适应症FDA标签允许15mg qd(基于暴露匹配)，但VTE适应症不推荐CrCl<30。药物蓄积风险高，围手术期消除显著延长。",
+        detail:"建议：(1)确认当前剂量是否已调整为15mg qd; (2)PopPK预测可能低估实际暴露; (3)强烈建议以anti-Xa实测值为最终决策依据; (4)停药时间应在标准基础上额外延长≥1天",
+        src:"Xarelto FDA标签(CrCl 15-29: 15mg qd for NVAF); Kubitza D, et al. Br J Clin Pharmacol. 2010;70:703-712 (重度肾损AUC↑64%); EHRA 2021 Table 4: CrCl<30额外延长停药"};
+      if(crcl<50) return{ok:true,level:"moderate_warning",
+        msg:"⚠ 中度肾功能不全(CrCl 30-49)：利伐沙班AUC较正常增加约52%。NVAF适应症应使用15mg qd（非20mg）。围手术期半衰期延长，停药时间应额外延长1天。",
+        detail:"建议：(1)确认剂量已调整为15mg qd; (2)围手术期停药在标准基础上+1天(EHRA 2021); (3)建议术前实测anti-Xa确认",
+        doseCheck:{shouldBe:"15mg",flag20mg:true},
+        src:"Xarelto FDA标签§2.3 (CrCl≤50: 15mg qd); EHRA 2021 Table 4; Kubitza 2010 (CrCl 30-49 AUC↑52%)"};
+      return{ok:true,level:"normal"};
+    }
+  },
+  apixaban:{
+    check(crcl,doseLabel){
+      if(crcl<15) return{ok:true,level:"severe_warning",
+        msg:"⚠ 极重度肾功能不全(CrCl<15)：阿哌沙班在ESRD/透析患者中的临床数据极为有限。FDA标签允许使用（基于PK暴露匹配），但ARISTOTLE排除了CrCl<25的患者。围手术期决策不确定性极高。",
+        detail:"建议：(1)阿哌沙班是ESRD患者中证据相对最多的DOAC; (2)PopPK模型在此范围预测可靠性很低; (3)必须以anti-Xa实测值为准; (4)考虑专科(肾内科+血液科)会诊",
+        src:"Eliquis FDA标签(ESRD透析: 5mg bid或2.5mg bid); ARISTOTLE排除CrCl<25; Mavrakanas 2020 JASN; Wang X 2016 J Clin Pharmacol(HD患者PK)"};
+      if(crcl<25) return{ok:true,level:"severe_warning",
+        msg:"⚠ 重度肾功能不全(CrCl 15-24)：阿哌沙班是此范围证据最多的DOAC。ARISTOTLE排除了CrCl<25的患者，但FDA基于PK暴露匹配批准了该范围的使用。肾排泄仅占27%，药物蓄积风险低于其他DOAC。",
+        detail:"建议：(1)评估是否满足减量标准(≥2项: 年龄≥80、体重≤60kg、SCr≥1.5mg/dL → 2.5mg bid); (2)建议anti-Xa实测确认; (3)停药时间在标准基础上延长",
+        src:"Eliquis FDA标签; EHRA 2021: 阿哌沙班可用于CrCl 15-29; Chang M, et al. Clin Pharmacokinet. 2020;59:839-853"};
+      if(crcl<50) return{ok:true,level:"moderate_warning",
+        msg:"⚠ 中度肾功能不全(CrCl 25-49)：阿哌沙班肾排泄比例最低(27%)，中度肾损影响相对较小。但需评估是否满足减量标准。",
+        detail:"建议：(1)检查减量标准：≥2项(年龄≥80 + 体重≤60kg + SCr≥1.5mg/dL) → 2.5mg bid; (2)EHRA建议围手术期停药在标准基础上+1天",
+        src:"Eliquis FDA标签; ARISTOTLE(CrCl 25-50亚组: 大出血率apixaban 3.2% vs warfarin 6.4%); EHRA 2021 Table 4"};
+      return{ok:true,level:"normal"};
+    }
+  },
+  edoxaban:{
+    check(crcl,doseLabel){
+      if(crcl<15) return{ok:false,level:"contraindication",
+        msg:"⛔ 禁忌：艾多沙班在CrCl<15 mL/min患者中禁用。肾排泄占50%，药物蓄积风险极高。",
+        src:"Savaysa/Lixiana FDA标签§4; EHRA 2021"};
+      if(crcl<30) return{ok:true,level:"severe_warning",
+        msg:"⚠ 重度肾功能不全(CrCl 15-29)：艾多沙班应减量至15mg qd。日本短期研究(12周)显示15mg在CrCl 15-29中的血浆浓度与CrCl≥50的30/60mg相当。围手术期消除显著延长。",
+        detail:"建议：(1)确认剂量已调整为15mg qd; (2)强烈建议anti-Xa实测; (3)停药时间额外延长≥1天",
+        src:"Savaysa FDA标签(CrCl 15-50: 30mg qd); Koretsune Y, et al. Circ J. 2015;79:1486-1495 (日本CrCl 15-29研究, 15mg); EHRA 2021"};
+      if(crcl<50) return{ok:true,level:"moderate_warning",
+        msg:"⚠ 中度肾功能不全(CrCl 30-49)：艾多沙班应减量至30mg qd(原60mg减半)。AUC较正常增加约32%。围手术期半衰期延长。",
+        detail:"建议：(1)确认剂量已调整为30mg qd; (2)EHRA建议停药在标准+1天; (3)建议术前anti-Xa实测",
+        doseCheck:{shouldBe:"30mg",flag60mg:true},
+        src:"Savaysa FDA标签§2.2; ENGAGE AF-TIMI 48(CrCl 30-50亚组); EHRA 2021 Table 4"};
+      if(crcl>95) return{ok:true,level:"efficacy_warning",
+        msg:"⚠ CrCl>95 mL/min：FDA黑框警告——艾多沙班在CrCl>95的NVAF患者中缺血性卒中率高于华法林。ENGAGE AF-TIMI 48亚组分析显示该人群艾多沙班疗效不如华法林。应考虑换用其他抗凝药。",
+        detail:"该警告针对NVAF适应症。如为VTE治疗适应症，此限制不适用。围手术期：药物清除更快，停药后浓度下降较快",
+        src:"Savaysa FDA标签黑框警告(Boxed Warning); Bohula EA, et al. Circulation. 2016;134:1384-1392 (ENGAGE CrCl>95亚组分析)"};
+      return{ok:true,level:"normal"};
+    }
+  }
+};
+
+const KITS={
+  qlife_lcmsms:{name:"品生医疗 LC-MS/MS (Qlife Lab 9000)",method:"lcmsms",loq:2,notes:"LC-MS/MS金标准方法，直接测定血浆药物浓度(ng/mL)，特异性高"},
+  werfen:{name:"Werfen/IL HemosIL Anti-Xa",method:"chromogenic",loq:15,notes:"显色底物法，需药物特异性校准品"},
+  stago:{name:"Stago STA-Liquid Anti-Xa",method:"chromogenic",loq:15,notes:"显色底物法，配套STA-Calibrator"},
+  siemens:{name:"Siemens INNOVANCE Anti-Xa",method:"chromogenic",loq:20,notes:"显色底物法，配套INNOVANCE Standards"},
+  hyphen:{name:"Hyphen BioMed BIOPHEN DiXaI",method:"chromogenic",loq:20,notes:"显色底物法，配套BIOPHEN Calibrator"},
+  technoclone:{name:"Technoclone TECHNOCHROM Anti-Xa",method:"chromogenic",loq:15,notes:"显色底物法，配套Technoview CAL/CON"},
+  other_lcmsms:{name:"其他LC-MS/MS平台",method:"lcmsms",loq:5,notes:"LC-MS/MS方法，直接测定药物浓度"},
+  custom:{name:"其他/自定义检测方法",method:"chromogenic",loq:15,notes:"请确认使用药物特异性校准品，结果以ng/mL报告"},
+};
+
+// Surgery bleeding risk classification
+// Based on EHRA 2021 Table 4 (Steffel J, et al. Europace. 2021;23:1612-1676)
+// + ISTH SSC Guidance (Spyropoulos AC, et al. J Thromb Haemost. 2019;17:1962-1970)
+// + PAUSE Study (Douketis JD, et al. JAMA Intern Med. 2019;179:1469-1478)
+// + ACCP 2022 (Douketis JD, et al. Chest. 2022;162:e545-e588)
+const SR={
+  minimal:{label:"极低风险 (No/Minimal interruption)",
+    procedures:["白内障手术/青光眼手术","不活检的消化道内镜检查","浅表皮肤手术(切除/活检)","牙科清洁/龈上操作","关节/软组织注射","浅表脓肿引流"],
+    th:50,
+    rec:"无需额外停药，可在谷浓度时进行(末次给药12-24h后，即跳过当日剂量)",
+    thSrc:"PAUSE Study: 无特定浓度阈值要求; 本系统采用50ng/mL作为安全上限参考",
+    stopSrc:"EHRA 2021 Table 4: 极低风险手术无需中断DOAC; ACCP 2022 §3.2: 极低出血风险手术可继续或仅短暂中断",
+    pauseData:"PAUSE Study纳入3007例，极低风险组30天大出血率0.0%，血栓栓塞率0.16%"},
+  low:{label:"低风险 (Low bleeding risk)",
+    procedures:["胃肠镜+活检","简单拔牙(1-3颗)","牙科种植/牙周手术","心血管造影(经桡/股动脉)","起搏器/ICD电池更换(非复杂)","皮肤较深病变切除/Mohs手术","腕管综合征松解术","内镜逆行胰胆管造影(ERCP)"],
+    th:50,
+    rec:"术前停药1天(≥24h); CrCl 30-49时考虑延长至停药2天",
+    thSrc:"PAUSE Study: <50ng/mL为安全阈值核心证据(大出血率<2%); ISTH SSC: 低风险手术<50ng/mL",
+    stopSrc:"EHRA 2021 Table 4: 低风险手术停药≥24h; PAUSE: 阿哌沙班/利伐沙班停1天; ACCP 2022: 术前停药1天",
+    pauseData:"PAUSE低风险组大出血率0.9%(95%CI 0.3-2.3%)，血栓栓塞率0.16%"},
+  moderate:{label:"中等风险 (Moderate bleeding risk)",
+    procedures:["腹腔镜胆囊切除术/阑尾切除术","腹股沟疝修补术(开放)","复杂牙科手术(≥4颗拔牙/埋伏牙)","起搏器/ICD植入(含导线操作)","关节镜手术","前列腺/膀胱活检","子宫肌瘤切除术(腹腔镜)","中等复杂度骨科手术(非关节置换)","活检(肝/肾/肺穿刺)"],
+    th:50,
+    rec:"术前停药1-2天(CrCl≥50停1天,CrCl 30-49停2天)",
+    thSrc:"ISTH SSC Guidance: 中等风险手术采用<50ng/mL阈值; EHRA 2021与ISTH一致",
+    stopSrc:"EHRA 2021 Table 4: 中等风险停药基于CrCl分层; PAUSE: 按CrCl分组停药1-2天; Douketis 2024 JAMA Review",
+    pauseData:"PAUSE中等风险数据合并于低风险组评估"},
+  high:{label:"高风险 (High bleeding risk)",
+    procedures:["心脏外科(冠脉搭桥/瓣膜置换)","大血管手术(主动脉)","神经外科(颅内/脊柱手术)","椎管内麻醉(硬膜外/蛛网膜下腔)","髋/膝关节置换术","肿瘤根治术(腹部大手术)","肝切除/胰十二指肠切除","泌尿外科大手术(肾切除/前列腺根治)","复杂心脏电生理消融(穿间隔)","大面积皮肤重建/皮瓣手术"],
+    th:30,
+    rec:"术前停药≥2天(≥48h); CrCl 30-49考虑停药3天; 建议术前anti-Xa实测确认<30ng/mL",
+    thSrc:"ISTH SSC: <30ng/mL定义为残余抗凝效应极低(Spyropoulos 2019); PAUSE高风险组验证; ASRA 2018: 椎管内麻醉需≥5个半衰期(≈72h)且建议anti-Xa<30",
+    stopSrc:"EHRA 2021 Table 4: 高风险停药≥48h; PAUSE高风险方案: 停药2天; ASRA 2018(椎管内): ≥72h; EACTS 2024(心脏外科): 36-48h; ACCP 2022: 不推荐桥接(GRADE 1B)",
+    pauseData:"PAUSE高风险组大出血率1.85%(95%CI 0.65-5.14%)，30天血栓栓塞率0.37%"},
+};
+
+const URG={elective:{label:"择期手术",color:"var(--green)"},urgent:{label:"限期手术(24-72h)",color:"var(--amber)"},emergency:{label:"急诊手术(<24h)",color:"var(--red)"}};
+
+// ═══════════════════════════════════════════════════════════════════
+// PK FUNCTIONS
+// ═══════════════════════════════════════════════════════════════════
+function calcC(drug,di,cr,w,a,t,pop){
+  const m=PK[drug],cl=m.getCL(cr,w,a,pop),v=m.getV(w,pop),ke=cl/v,ka=m.ka;
+  if(ka<=ke||t<0)return 0;
+  const sKe=1/(1-Math.exp(-ke*di.tau)),sKa=1/(1-Math.exp(-ka*di.tau));
+  const co=(di.F*di.d*ka)/(v*(ka-ke));
+  return Math.max(0,co*(sKe*Math.exp(-ke*t)-sKa*Math.exp(-ka*t))*1000);
+}
+function findTT(drug,di,cr,w,a,th,pop){
+  for(let t=0;t<=120;t+=.25){if(calcC(drug,di,cr,w,a,t,pop)<=th&&t>2)return t}return null;
+}
+function genCurve(drug,di,cr,w,a,pop){
+  const p=[];for(let t=0;t<=72;t+=.5)p.push({t,c:calcC(drug,di,cr,w,a,t,pop)});return p;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// RULE ENGINE
+// ═══════════════════════════════════════════════════════════════════
+function ruleEngine({drug,di,crcl,weight,age,tLast,mXa,useM,sRisk,urg,pop,hepatic,ddis}){
+  const m=PK[drug];
+  let cl=m.getCL(crcl,weight,age,pop),v=m.getV(weight,pop);
+
+  // Hepatic CL adjustment
+  const hRule=HEPATIC_RULES[drug]?.[hepatic];
+  if(hRule&&hRule.clAdj)cl*=hRule.clAdj;
+
+  const ke=cl/v,hl=.693/ke;
+  const pred=calcC(drug,di,crcl,weight,age,tLast,pop);
+
+  // DDI factor on predicted concentration
+  let ddiFactor=1.0;
+  const ddiWarnings=[];
+  if(ddis&&ddis.length>0&&DDI[drug]){
+    ddis.forEach(dk=>{
+      const d=DDI[drug][dk];
+      if(d){
+        if(d.factor!==1.0)ddiFactor*=d.factor;
+        ddiWarnings.push({...d,key:dk});
+      }
+    });
+  }
+  const predAdj=pred*ddiFactor;
+
+  const act=useM&&mXa!=null?mXa:predAdj;
+  const src=useM&&mXa!=null?"实测值":(ddiFactor!==1.0?"PopPK预测(DDI校正)":"PopPK预测值");
+  const th=SR[sRisk].th;
+  const tTh=findTT(drug,di,crcl,weight,age,th,pop);
+  const ttg=tTh?Math.max(0,tTh-tLast):null;
+
+  let rl="",rec="",det=[],gl=[];
+
+  // Hepatic contraindication check
+  if(hRule&&!hRule.ok){
+    rl="⛔ 用药禁忌（肝功能）";
+    rec=hRule.msg;
+    gl.push(hRule.src||"药品说明书");
+    return{pred,predAdj,act,src,th,hl,rl,rec,det,gl,ttg,cl,v,ddiFactor,ddiWarnings,hepaticWarn:hRule,renalWarn:null};
+  }
+
+  // Renal contraindication/warning check
+  const rRule=RENAL_RULES[drug]?.check(crcl,di.l);
+  if(rRule&&!rRule.ok){
+    rl="⛔ 用药禁忌（肾功能）";
+    rec=rRule.msg;
+    gl.push(rRule.src);
+    return{pred,predAdj,act,src,th,hl,rl,rec,det,gl,ttg,cl,v,ddiFactor,ddiWarnings,hepaticWarn:hRule,renalWarn:rRule};
+  }
+
+  if(urg==="emergency"){
+    if(act<=30){rl="可手术（需密切监测）";rec="当前浓度较低，可在严密止血监测下进行急诊手术。";det.push("建议术中加强止血措施","备好逆转剂（Andexanet alfa或PCC）");gl.push("EHRA 2021 Figure 6: 急诊DOAC管理","ISTH SSC: <30ng/mL残余抗凝极低","THANZ 2025: 4因子PCC 25-50 IU/kg")}
+    else if(act<=50){rl="谨慎手术";rec="浓度处于灰区(30-50ng/mL)，需权衡紧迫性。";det.push("如可等待2-4小时，浓度可能进一步下降","考虑Andexanet alfa或4因子PCC");gl.push("EHRA 2021: 30-50ng/mL需个体化评估","PAUSE: <50ng/mL大出血率<2%")}
+    else{rl="高出血风险";rec="浓度较高(>50ng/mL)，急诊手术出血风险显著增加。";det.push("强烈建议使用逆转剂","预计降至<"+th+"ng/mL需约"+(ttg?ttg.toFixed(1):">48")+"h");gl.push("EHRA 2021 Figure 6: 需逆转剂","THANZ 2025: Andexanet alfa(GRADE 2C)")}
+  }else{
+    if(act<=th){rl="可安全手术";rec=src+"浓度("+act.toFixed(1)+"ng/mL)已低于阈值("+th+"ng/mL)，可安排手术。";det.push("术前再次确认末次给药时间","低风险术后24h恢复抗凝，高风险48-72h");gl.push("PAUSE: "+(sRisk==="high"?"高":"低")+"风险方案，大出血率<2%","阈值"+th+"ng/mL: "+(sRisk==="high"?"ISTH SSC":"PAUSE"),"EHRA 2021: 复药取决于止血充分性","中国高龄房颤抗凝共识2024")}
+    else if(act<=th*1.5){rl="建议继续等待";rec="浓度("+act.toFixed(1)+"ng/mL)接近但未达阈值("+th+"ng/mL)。";if(ttg){det.push("预计再等"+ttg.toFixed(1)+"h可达标");det.push("预计达标: "+new Date(Date.now()+ttg*36e5).toLocaleString("zh-CN"))}det.push("建议达标前后复测anti-Xa");gl.push("EHRA 2021: 择期手术应等待抗凝消退","PAUSE: 停药基于半衰期和CrCl","ACCP 2022: 不推荐围手术期肝素桥接")}
+    else{rl="不宜手术";rec="浓度("+act.toFixed(1)+"ng/mL)较高，距阈值("+th+"ng/mL)差距大。";if(ttg)det.push("预计需等"+ttg.toFixed(1)+"h");det.push("请确认是否按要求停药");if(crcl<50)det.push("CrCl<50，消除延迟(EHRA: CrCl 30-49额外延长1天)");gl.push("EHRA 2021 Table 4: CrCl+出血风险停药表","ACCP 2022: 不推荐肝素桥接")}
+  }
+
+  // Add DDI warnings to details
+  if(ddiWarnings.length>0){
+    det.push("⚠ 药物相互作用影响：");
+    ddiWarnings.forEach(w=>{det.push("  "+w.label+"("+w.examples.split("、")[0]+"等): "+w.effect)});
+    if(ddiFactor>1.0&&!useM){det.push("模型已对预测浓度上调"+((ddiFactor-1)*100).toFixed(0)+"%校正")}
+    if(ddiFactor<1.0&&!useM){det.push("模型已对预测浓度下调"+((1-ddiFactor)*100).toFixed(0)+"%校正")}
+  }
+
+  // Population warning
+  if(pop!=="western"){
+    const pAdj=POPULATIONS[pop].adj[drug];
+    if(pAdj.cl<0.9){
+      det.push("📊 人群PK校正："+POPULATIONS[pop].label+"群体CL/F约为欧美人群的"+(pAdj.cl*100).toFixed(0)+"%，模型已校正");
+    }
+  }
+
+  // Hepatic warning
+  if(hRule&&hRule.msg){det.push(hRule.msg)}
+
+  // Renal warning (non-contraindication levels)
+  if(rRule&&rRule.level!=="normal"){
+    det.push(rRule.msg);
+    if(rRule.detail) det.push(rRule.detail);
+    gl.push(rRule.src);
+  }
+
+  return{pred,predAdj,act,src,th,hl,rl,rec,det,gl,ttg,cl,v,ddiFactor,ddiWarnings,hepaticWarn:hRule,renalWarn:rRule};
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// AI PROMPT BUILDER
+// ═══════════════════════════════════════════════════════════════════
+function buildPrompt(inputs,crcl,dec){
+  const dn=PK[inputs.drug].name;
+  const doseL=PK[inputs.drug].doses[+inputs.doseIdx].l;
+  const popL=POPULATIONS[inputs.population].label;
+  return `你是一位资深临床药学专家，专注于抗凝药物的围手术期管理。请基于以下患者数据和系统初步判定，从临床药学专家视角进行深度分析。
+
+## 患者数据
+- 年龄: ${inputs.age}岁，性别: ${inputs.sex==="male"?"男":"女"}，体重: ${inputs.weight}kg
+- 血肌酐: ${inputs.scr} ${inputs.scrUnit==="umol"?"µmol/L":"mg/dL"}，CrCl(CG): ${crcl.toFixed(1)} mL/min
+- 药物: ${dn}，剂量: ${doseL}
+- 距末次给药: ${inputs.hoursLastDose}小时
+- 人群PK模型: ${popL}
+- 肝功能: ${HEPATIC[inputs.hepatic].label}
+- ${KITS[inputs.assayKit].method==="lcmsms"?"药物浓度(LC-MS/MS)":"Anti-Xa活性(显色法)"}: ${inputs.useMeasured&&inputs.measuredValue?"实测值 "+inputs.measuredValue+" ng/mL":"无实测值，使用PopPK预测"}
+- 手术出血风险: ${SR[inputs.surgeryRisk].label}
+- 手术紧急程度: ${URG[inputs.urgency].label}
+${inputs.ddis.length>0?"- 合并用药: "+inputs.ddis.map(d=>DDI[inputs.drug]?.[d]?.label||d).join("; "):""}
+
+## 系统规则引擎初步判定
+- PopPK预测浓度: ${dec.pred.toFixed(1)} ng/mL${dec.ddiFactor!==1.0?" → DDI校正后: "+dec.predAdj.toFixed(1)+" ng/mL":""}
+- 决策采用浓度: ${dec.act.toFixed(1)} ng/mL (${dec.src})
+- 安全阈值: ${dec.th} ng/mL
+- 个体化半衰期: ${dec.hl.toFixed(1)} h (${popL}人群校正后)
+- CL/F: ${dec.cl.toFixed(2)} L/h
+- **初步结论: ${dec.rl}**
+
+## 请从以下4个维度进行深度分析（每个维度2-4句话，务必结合该患者的具体数据）:
+
+### 1. 个体化风险因素与人群PK差异评估
+分析该患者的个体化风险因素叠加效应。特别关注：人群PK模型选择对预测的影响，亚洲人群CL/F偏低是否使本患者处于更高暴露风险，以及年龄、肾功能、体重等因素与人群效应的交互。
+
+### 2. 药物相互作用与特殊情况提醒
+基于${dn}的代谢特点（${PK[inputs.drug].metab}），结合已识别的合并用药，评估DDI对浓度预测的影响。如有未纳入的潜在相互作用或肝功能等特殊情况，也请指出。
+
+### 3. 浓度预测的不确定性分析
+评估PopPK模型预测值的可靠性，重点讨论：(1)该人群PK模型的验证程度；(2)IIV对预测的影响，特别是当浓度接近安全阈值时；(3)如有实测值，分析实测值与预测值的一致性及其含义。
+
+### 4. 个体化补充建议
+在规则引擎建议的基础上，给出针对该患者的个体化补充建议，包括但不限于：是否需要额外监测、术中特殊注意事项、术后复药的个体化考量。
+
+请用中文回答，语言简洁专业，每个维度用"【维度名称】"作为小标题。不要重复规则引擎已经给出的基本结论。`;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// AI CALL
+// ═══════════════════════════════════════════════════════════════════
+async function callAI(apiKey, prompt, provider){
+  if(provider==="openrouter"){
+    const res = await fetch("https://openrouter.ai/api/v1/chat/completions",{
+      method:"POST",headers:{"Content-Type":"application/json","Authorization":"Bearer "+apiKey},
+      body:JSON.stringify({model:"anthropic/claude-sonnet-4",max_tokens:1500,messages:[{role:"user",content:prompt}]})
+    });
+    if(!res.ok) throw new Error("OpenRouter API "+res.status);
+    const data=await res.json();return data.choices[0].message.content;
+  }else{
+    const res = await fetch("https://api.anthropic.com/v1/messages",{
+      method:"POST",headers:{"Content-Type":"application/json","x-api-key":apiKey,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
+      body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1500,messages:[{role:"user",content:prompt}]})
+    });
+    if(!res.ok) throw new Error("Anthropic API "+res.status);
+    const data=await res.json();return data.content.map(b=>b.text||"").join("\n");
+  }
+}
+
+// Smart fallback
+function simulateAI(inputs,crcl,dec){
+  const age=+inputs.age,w=+inputs.weight,dn=PK[inputs.drug].name.split(" ")[0];
+  const pop=inputs.population,popL=POPULATIONS[pop].label;
+  const isWestern=pop==="western";
+  let s1="",s2="",s3="",s4="";
+
+  const risks=[];
+  if(!isWestern){
+    const adj=POPULATIONS[pop].adj[inputs.drug];
+    if(adj.cl<0.9) risks.push(popL+"人群"+dn+"CL/F约为欧美人群的"+(adj.cl*100).toFixed(0)+"%，意味着同等剂量下药物暴露更高、半衰期更长。当前模型已纳入该校正，但需注意该校正系数来源于有限样本量的PopPK研究，个体差异可能更大");
+    else risks.push(popL+"人群"+dn+"PK参数与欧美人群差异较小(CL/F约"+(adj.cl*100).toFixed(0)+"%),模型校正幅度有限");
+  }
+  if(age>=80) risks.push("高龄(≥80岁)患者肝肾功能储备下降，药物消除能力可能低于模型预测");
+  else if(age>=75) risks.push("75岁以上患者清除率可能降低约15%");
+  if(crcl<50&&crcl>=30) risks.push("中度肾功能不全(CrCl "+crcl.toFixed(0)+"mL/min)，"+dn+"消除半衰期可能延长30-50%");
+  if(crcl<30) risks.push("重度肾功能不全(CrCl "+crcl.toFixed(0)+"mL/min)，药物蓄积风险高");
+  if(w<50) risks.push("低体重(<50kg)，分布容积减小，峰浓度可能偏高"+(pop!=="western"?"——亚洲人群低体重比例更高，该效应可能与人群校正叠加":""));
+  if(w>120) risks.push("高体重(>120kg)，药动学数据有限");
+  if(!isWestern&&age>=75&&crcl<50) risks.push("⚠ "+popL+"人群+高龄+肾功能不全三重叠加：实际暴露量可能显著高于模型预测");
+  if(risks.length===0) risks.push("无明显高危因素叠加，规则引擎评估可靠性较好");
+  s1="【个体化风险因素与人群PK差异评估】\n"+risks.join("。")+"。";
+
+  const metab=PK[inputs.drug].metab;
+  let ddiText="基于"+dn+"的代谢特点（"+metab+"），";
+  if(dec.ddiWarnings&&dec.ddiWarnings.length>0){
+    ddiText+="系统已识别以下合并用药影响：";
+    dec.ddiWarnings.forEach(w=>{ddiText+=w.label+"("+w.effect+")；"});
+    ddiText+="建议临床关注这些相互作用对实际暴露量的影响。";
+  }else{
+    if(inputs.drug==="rivaroxaban") ddiText+="需特别注意强CYP3A4/P-gp抑制剂（如酮康唑、利托那韦等）可使AUC升高约160%。强诱导剂（如利福平）可加速清除。15mg和20mg剂型需随餐服用以保证生物利用度。";
+    else if(inputs.drug==="apixaban") ddiText+="强CYP3A4/P-gp双重抑制剂可使AUC升高约100%，说明书建议合用时减量至2.5mg bid。阿哌沙班多通道消除使其DDI影响相对较小。";
+    else ddiText+="P-gp抑制剂（维拉帕米、奎尼丁等）可使暴露量增加30-77%，说明书建议减量至30mg。PPI可降低生物利用度约24%。";
+  }
+  if(inputs.hepatic!=="none"&&HEPATIC_RULES[inputs.drug][inputs.hepatic]?.ok){
+    ddiText+="\n"+HEPATIC_RULES[inputs.drug][inputs.hepatic].msg;
+  }
+  s2="【药物相互作用与特殊情况提醒】\n"+ddiText;
+
+  const iivMap={rivaroxaban:"24-31%",apixaban:"33-50%",edoxaban:"约32%"};
+  const nearTh=Math.abs(dec.act-dec.th)/dec.th<0.3;
+  const popNote=!isWestern?"需注意"+popL+"人群PopPK模型的样本量和验证程度通常不如欧美原始模型，IIV可能更大。":"";
+  s3="【浓度预测的不确定性分析】\n"+dn+"PopPK模型的个体间变异(IIV)约为"+iivMap[inputs.drug]+"。"+popNote+
+    "当前预测浓度"+dec.pred.toFixed(1)+"ng/mL"+(dec.ddiFactor!==1.0?"(DDI校正后"+dec.predAdj.toFixed(1)+"ng/mL)":"")+"，"+
+    (nearTh?"已非常接近安全阈值"+dec.th+"ng/mL，在IIV范围内真实浓度可能高于或低于阈值。强烈建议以anti-Xa实测值作为最终决策依据。":
+    "与安全阈值"+dec.th+"ng/mL"+(dec.act<=dec.th?"有一定安全余量":"仍有差距")+"。")+
+    (inputs.useMeasured&&inputs.measuredValue?"\n实测值"+inputs.measuredValue+"ng/mL与预测值"+dec.pred.toFixed(1)+"ng/mL"+
+    (Math.abs(+inputs.measuredValue-dec.pred)/dec.pred<0.3?"基本一致，模型可靠性较好。":"存在偏差，提示该患者个体PK参数偏离群体均值，后续应以实测值为准。"):"");
+
+  const supp=[];
+  if(inputs.urgency==="emergency"){
+    supp.push("急诊场景下建议术中持续监测出血情况，提前备血");
+    supp.push("如使用逆转剂需注意血栓风险反弹");
+  }else{
+    if(dec.act<=dec.th) supp.push("术后恢复抗凝：低风险手术24h、高风险手术48-72h后恢复全量抗凝");
+    else supp.push("等待期间建议每4-6小时复测anti-Xa");
+  }
+  if(crcl>=30&&crcl<50) supp.push("围手术期应动态监测肾功能");
+  if(age>=80) supp.push("高龄患者术后复药建议低剂量起始并监测");
+  if(!isWestern) supp.push("该患者使用"+popL+"人群PK参数，如条件允许建议以TDM实测值验证模型预测");
+  supp.push("建议将本次决策过程记入药学会诊记录");
+  s4="【个体化补充建议】\n"+supp.join("。")+"。";
+
+  return s1+"\n\n"+s2+"\n\n"+s3+"\n\n"+s4;
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// CHART COMPONENT
+// ═══════════════════════════════════════════════════════════════════
+function Chart({cd,th,tL,mc,um}){
+  if(!cd||!cd.length)return null;
+  const W=620,H=260,P={t:20,r:34,b:40,l:54},pw=W-P.l-P.r,ph=H-P.t-P.b;
+  const mxT=cd[cd.length-1].t,mxC=Math.max(...cd.map(p=>p.c),th*1.5,(mc||0)*1.2,100);
+  const x=t=>P.l+(t/mxT)*pw,y=c=>P.t+ph-(Math.min(c,mxC)/mxC)*ph;
+  const d=cd.map((p,i)=>(i?"L":"M")+x(p.t).toFixed(1)+","+y(p.c).toFixed(1)).join(" ");
+  const tS=mxT<=24?4:mxT<=48?8:12,cS=mxC<=100?20:mxC<=300?50:100;
+  const tT=[],cT=[];for(let t=0;t<=mxT;t+=tS)tT.push(t);for(let c=0;c<=mxC;c+=cS)cT.push(c);
+  // Area under threshold
+  const areaD=cd.map((p,i)=>{const cy=y(Math.min(p.c,th));return(i?"L":"M")+x(p.t).toFixed(1)+","+cy.toFixed(1)}).join(" ")+
+    "L"+x(mxT).toFixed(1)+","+y(0).toFixed(1)+"L"+x(0).toFixed(1)+","+y(0).toFixed(1)+"Z";
+  return(<svg viewBox={"0 0 "+W+" "+H} style={{width:"100%",maxWidth:620,borderRadius:8,border:"1px solid var(--border)"}}>
+    <defs><linearGradient id="curveGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="var(--blue)" stopOpacity=".15"/><stop offset="100%" stopColor="var(--blue)" stopOpacity=".01"/></linearGradient></defs>
+    <rect width={W} height={H} fill="var(--card)" rx="8"/>
+    {cT.map(c=><g key={c}><line x1={P.l} y1={y(c)} x2={W-P.r} y2={y(c)} stroke="var(--border)" strokeWidth={.5}/><text x={P.l-8} y={y(c)+4} fill="var(--text-3)" fontSize={10} textAnchor="end" fontFamily="monospace">{c}</text></g>)}
+    {tT.map(t=><g key={t}><line x1={x(t)} y1={P.t} x2={x(t)} y2={H-P.b} stroke="var(--border)" strokeWidth={.5}/><text x={x(t)} y={H-P.b+16} fill="var(--text-3)" fontSize={10} textAnchor="middle">{t}h</text></g>)}
+    {/* Threshold line */}
+    <line x1={P.l} y1={y(th)} x2={W-P.r} y2={y(th)} stroke="var(--amber)" strokeWidth={1.5} strokeDasharray="6,3"/>
+    <text x={W-P.r+3} y={y(th)+4} fill="var(--amber)" fontSize={9} fontWeight="600">{th}</text>
+    {/* Curve area fill */}
+    <path d={cd.map((p,i)=>(i?"L":"M")+x(p.t).toFixed(1)+","+y(p.c).toFixed(1)).join(" ")+"L"+x(mxT).toFixed(1)+","+y(0).toFixed(1)+"L"+x(0).toFixed(1)+","+y(0).toFixed(1)+"Z"} fill="url(#curveGrad)"/>
+    {/* Curve line */}
+    <path d={d} fill="none" stroke="var(--blue)" strokeWidth={2.5} strokeLinejoin="round"/>
+    {/* Current time marker */}
+    {tL<=mxT&&<g>
+      <line x1={x(tL)} y1={P.t} x2={x(tL)} y2={H-P.b} stroke="var(--purple)" strokeWidth={1.2} strokeDasharray="4,2"/>
+      <circle cx={x(tL)} cy={y(cd.find(p=>Math.abs(p.t-tL)<.5)?.c||0)} r={5} fill="var(--purple)" stroke="#fff" strokeWidth={2}/>
+      <text x={x(tL)} y={P.t-6} fill="var(--purple)" fontSize={9} fontWeight="600" textAnchor="middle">当前 {tL}h</text>
+    </g>}
+    {/* Measured value */}
+    {um&&mc!=null&&tL<=mxT&&<g>
+      <circle cx={x(tL)} cy={y(mc)} r={6} fill="var(--red)" stroke="#fff" strokeWidth={2}/>
+      <text x={x(tL)+10} y={y(mc)+4} fill="var(--red)" fontSize={9} fontWeight="600">实测 {mc.toFixed(0)}</text>
+    </g>}
+    {/* Axis labels */}
+    <text x={W/2} y={H-4} fill="var(--text-3)" fontSize={10} textAnchor="middle">距末次给药时间 (h)</text>
+    <text x={12} y={H/2} fill="var(--text-3)" fontSize={10} textAnchor="middle" transform={"rotate(-90,12,"+(H/2)+")"}>浓度 (ng/mL)</text>
+  </svg>);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// STYLES
+// ═══════════════════════════════════════════════════════════════════
+const S={
+  page:{maxWidth:920,margin:"0 auto",padding:"16px 16px 32px"},
+  card:{background:"var(--card)",border:"1px solid var(--border)",borderRadius:"var(--radius-lg)",padding:"20px 22px",marginBottom:14,boxShadow:"0 1px 3px rgba(0,0,0,.03)"},
+  label:{display:"block",fontSize:12,color:"var(--text-2)",marginBottom:4,fontWeight:500,letterSpacing:".3px"},
+  input:{width:"100%",padding:"9px 11px",background:"var(--card-alt)",border:"1px solid var(--border)",borderRadius:"var(--radius)",color:"var(--text)",fontSize:14,outline:"none",boxSizing:"border-box",transition:"border .2s,box-shadow .2s"},
+  sel:{width:"100%",padding:"9px 11px",background:"var(--card-alt)",border:"1px solid var(--border)",borderRadius:"var(--radius)",color:"var(--text)",fontSize:14,outline:"none",boxSizing:"border-box",cursor:"pointer",transition:"border .2s"},
+  tag:(c,bg)=>({display:"inline-block",padding:"3px 10px",borderRadius:20,fontSize:11,fontWeight:600,background:bg||c+"15",color:c,border:"1px solid "+c+"30",lineHeight:"18px"}),
+  btn:a=>({padding:"7px 16px",borderRadius:8,border:a?"2px solid var(--blue)":"1px solid var(--border)",background:a?"var(--blue-bg)":"var(--card)",color:a?"var(--blue)":"var(--text-3)",fontSize:12,cursor:"pointer",fontWeight:a?600:400,transition:"all .15s",whiteSpace:"nowrap"}),
+  sec:{fontSize:14,fontWeight:600,color:"var(--text)",marginBottom:14,display:"flex",alignItems:"center",gap:8},
+  nb:(bg,c,bc)=>({width:24,height:24,borderRadius:"50%",background:bg||"var(--blue-bg)",color:c||"var(--blue)",display:"inline-flex",alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:700,border:"1px solid "+(bc||"var(--blue-border)"),flexShrink:0}),
+  st:{textAlign:"center",padding:"12px 8px",background:"var(--card-alt)",borderRadius:8,border:"1px solid var(--border)"},
+  sv:{fontSize:22,fontWeight:800,lineHeight:1.2},
+  sl:{fontSize:10,color:"var(--text-3)",marginTop:2},
+  bb:ok=>({padding:"12px 36px",borderRadius:10,fontSize:15,fontWeight:700,cursor:ok?"pointer":"default",border:"none",background:ok?"var(--blue)":"var(--border)",color:"#fff",opacity:ok?1:.6,transition:"all .2s",letterSpacing:".5px"}),
+  rb:l=>{const c={"可安全手术":"var(--green)","可手术（需密切监测）":"var(--green)","建议继续等待":"var(--amber)","谨慎手术":"var(--amber)","不宜手术":"var(--red)","高出血风险":"var(--red)","⛔ 用药禁忌（肝功能）":"var(--red)","⛔ 用药禁忌（肾功能）":"var(--red)"}[l]||"var(--text-3)";
+    return{display:"inline-block",padding:"10px 24px",borderRadius:10,fontSize:16,fontWeight:800,background:c+"12",color:c,border:"2px solid "+c+"30",letterSpacing:".5px"}},
+};
+
+function dl(fn,t){const b=new Blob([t],{type:"text/plain;charset=utf-8"}),a=document.createElement("a");a.href=URL.createObjectURL(b);a.download=fn;a.click()}
+
+// ═══════════════════════════════════════════════════════════════════
+// COLLAPSIBLE SECTION
+// ═══════════════════════════════════════════════════════════════════
+function Section({num,title,subtitle,children,badge,defaultOpen=true}){
+  const[open,setOpen]=useState(defaultOpen);
+  return(<div style={{...S.card,padding:0}} className="no-print">
+    <div onClick={()=>setOpen(!open)} style={{display:"flex",alignItems:"center",gap:10,padding:"14px 20px",cursor:"pointer",userSelect:"none",borderBottom:open?"1px solid var(--border)":"none"}}>
+      <span style={S.nb()}>{num}</span>
+      <span style={{fontSize:14,fontWeight:600,color:"var(--text)"}}>{title}</span>
+      {subtitle&&<span style={{fontSize:11,color:"var(--text-3)",fontWeight:400}}>{subtitle}</span>}
+      {badge}
+      <span style={{marginLeft:"auto",fontSize:11,color:"var(--text-3)",transition:"transform .2s",transform:open?"rotate(0)":"rotate(-90deg)"}}>{open?"▼":"▼"}</span>
+    </div>
+    {open&&<div style={{padding:"16px 20px"}} className="fade-in">{children}</div>}
+  </div>);
+}
+
+// ═══════════════════════════════════════════════════════════════════
+// MAIN APP
+// ═══════════════════════════════════════════════════════════════════
+function App(){
+  // Patient info
+  const[age,sA]=useState("");const[weight,sW]=useState("");const[scr,sSc]=useState("");
+  const[sex,sSx]=useState("");const[scrU,sSU]=useState("umol");
+  // Drug
+  const[drug,sD]=useState("");const[doseIdx,sDI]=useState("");const[hrsLast,sHL]=useState("");
+  // Population
+  const[pop,sPop]=useState("chinese");
+  // Hepatic
+  const[hepatic,sHep]=useState("none");
+  // DDI
+  const[ddis,sDDIs]=useState([]);
+  // TDM
+  const[kit,sK]=useState("qlife_lcmsms");const[mVal,sMV]=useState("");const[useM,sUM]=useState(false);
+  // Surgery
+  const[sRisk,sSR]=useState("");const[urg,sU]=useState("");
+  // AI
+  const[apiKey,sAK]=useState("");const[apiProvider,sAP]=useState("openrouter");const[showSettings,sSS]=useState(false);
+  // Results
+  const[showDec,sSD]=useState(false);const[dec,sDec]=useState(null);const[curve,sCv]=useState(null);
+  const[aiText,sAT]=useState(null);const[aiLoading,sAL]=useState(false);const[aiMode,sAM]=useState("");const[aiOpen,sAO]=useState(false);
+  // History
+  const[history,sH]=useState([]);
+
+  const crcl=useMemo(()=>{if(!age||!weight||!scr||!sex)return null;let s=scrU==="mgdl"?+scr:+scr/88.4;if(s<=0)return null;let v=((140-+age)*+weight)/(72*s);if(sex==="female")v*=.85;return Math.round(v*10)/10},[age,weight,scr,sex,scrU]);
+  const mNg=useMemo(()=>{if(!mVal)return null;const v=parseFloat(mVal);return isNaN(v)?null:v},[mVal]);
+  const ok=useMemo(()=>age&&weight&&scr&&sex&&drug&&doseIdx!==""&&hrsLast!==""&&sRisk&&urg&&crcl>0,[age,weight,scr,sex,drug,doseIdx,hrsLast,sRisk,urg,crcl]);
+  useEffect(()=>{sSD(false);sDec(null);sAT(null);sAO(false)},[age,weight,scr,sex,scrU,drug,doseIdx,hrsLast,kit,mVal,useM,sRisk,urg,pop,hepatic,ddis]);
+
+  // Reset DDIs when drug changes
+  useEffect(()=>{sDDIs([]);sDI("")},[drug]);
+
+  const inputs={age,weight,scr,scrUnit:scrU,sex,drug,doseIdx,hoursLastDose:hrsLast,assayKit:kit,measuredValue:mVal,useMeasured:useM,surgeryRisk:sRisk,urgency:urg,population:pop,hepatic,ddis};
+
+  const run=useCallback(()=>{
+    if(!ok)return;
+    const di=PK[drug].doses[+doseIdx];
+    const d=ruleEngine({drug,di,crcl,weight:+weight,age:+age,tLast:+hrsLast,mXa:useM?mNg:null,useM,sRisk,urg,pop,hepatic,ddis});
+    sDec(d);sCv(genCurve(drug,di,crcl,+weight,+age,pop));sSD(true);sAT(null);sAO(false);
+    sAL(true);
+    const prompt=buildPrompt(inputs,crcl,d);
+    if(apiKey.trim()){
+      callAI(apiKey.trim(),prompt,apiProvider).then(t=>{sAT(t);sAM("ai");sAL(false)}).catch(e=>{console.error(e);sAT(simulateAI(inputs,crcl,d));sAM("fallback");sAL(false)});
+    }else{
+      setTimeout(()=>{sAT(simulateAI(inputs,crcl,d));sAM("fallback");sAL(false)},600);
+    }
+  },[ok,drug,doseIdx,crcl,weight,age,hrsLast,useM,mNg,sRisk,urg,apiKey,apiProvider,pop,hepatic,ddis]);
+
+  const save=useCallback(()=>{if(!dec)return;sH(p=>[{id:Date.now(),time:new Date().toLocaleString("zh-CN"),inputs:{...inputs},crcl,decision:dec,ai:aiText},...p])},[dec,inputs,crcl,aiText]);
+  const dlSum=useCallback(()=>{if(!dec)return;
+    const dn=PK[inputs.drug].name;const doseL=PK[inputs.drug].doses[+inputs.doseIdx].l;
+    const lines=["═══════════════════════════════════════════","  基于TDM的直接Xa因子抑制剂围手术期智能决策报告 v2","═══════════════════════════════════════════","时间: "+new Date().toLocaleString("zh-CN"),"","【患者】"+inputs.age+"岁 "+(inputs.sex==="male"?"男":"女")+" "+inputs.weight+"kg SCr:"+inputs.scr+(inputs.scrUnit==="umol"?"µmol/L":"mg/dL")+" CrCl:"+crcl.toFixed(1),
+    "【人群PK模型】"+POPULATIONS[inputs.population].label,"【肝功能】"+HEPATIC[inputs.hepatic].label,
+    "【用药】"+dn+" "+doseL+" 距末次给药"+inputs.hoursLastDose+"h",
+    inputs.ddis.length>0?"【合并用药】"+inputs.ddis.map(d=>DDI[inputs.drug]?.[d]?.label||d).join("; "):"",
+    "【TDM检测】"+KITS[inputs.assayKit].name,inputs.useMeasured&&inputs.measuredValue?"实测浓度: "+inputs.measuredValue+" ng/mL":"使用PopPK模型预测值",
+    "【手术】"+SR[inputs.surgeryRisk].label+" "+URG[inputs.urgency].label+" 阈值<"+SR[inputs.surgeryRisk].th+"ng/mL",
+    "","━━━ 规则引擎判定 ━━━","结论: "+dec.rl,"PopPK预测浓度: "+dec.pred.toFixed(1)+" ng/mL"+(dec.ddiFactor!==1.0?" → DDI校正: "+dec.predAdj.toFixed(1):""),
+    "决策浓度: "+dec.act.toFixed(1)+" ng/mL ("+dec.src+")","半衰期: "+dec.hl.toFixed(1)+"h","",dec.rec,...dec.det.map(d=>"• "+d),"",
+    "【指南依据】",...dec.gl.map((g,i)=>(i+1)+". "+g),"",aiText?("━━━ AI深度分析 ━━━\n"+aiText):"",
+    "═══════════════════════════════════════════","⚠ 仅供参考，不可替代临床判断","═══════════════════════════════════════════"].join("\n");
+    dl("决策报告_"+new Date().toISOString().slice(0,10)+".txt",lines);
+  },[dec,inputs,crcl,aiText]);
+  const reset=useCallback(()=>{sA("");sW("");sSc("");sSx("");sD("");sDI("");sHL("");sMV("");sUM(false);sSR("");sU("");sSD(false);sDec(null);sAT(null);sDDIs([]);sHep("none")},[]);
+
+
+
+  // ═══ RENDER ═══
+  return(<div style={S.page}>
+    {/* Header */}
+    <div style={{textAlign:"center",padding:"8px 0 18px"}}>
+      <div style={{fontSize:10,letterSpacing:4,color:"var(--text-3)",textTransform:"uppercase",fontWeight:500}}>TDM-Guided Direct Xa Inhibitor Perioperative Decision Support System</div>
+      <h1 className="header-title" style={{fontSize:21,fontWeight:900,color:"var(--text)",margin:"6px 0",lineHeight:1.45}}>基于TDM的直接Xa因子抑制剂<br/>围手术期手术时机智能决策系统</h1>
+      <div style={{fontSize:11,color:"var(--text-3)",marginTop:4}}>规则引擎 + AI深度推理 · EHRA 2021 / PAUSE / ISTH · 群体药动学模型</div>
+      <div style={{fontSize:10,color:"var(--red)",marginTop:4,opacity:.75}}>⚠ 研究演示原型 · 仅供学术研究参考 · 不可替代临床判断</div>
+    </div>
+
+    {/* Settings */}
+    <div style={{...S.card,padding:showSettings?"20px":"10px 20px",marginBottom:10}} className="no-print">
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",cursor:"pointer"}} onClick={()=>sSS(!showSettings)}>
+        <span style={{fontSize:12,color:"var(--text-3)"}}>⚙ 系统设置 {apiKey?(apiProvider==="openrouter"?"(OpenRouter)":"(Anthropic直连)"):"(离线模式)"}</span>
+        <span style={{fontSize:11,color:"var(--text-3)"}}>{showSettings?"▲":"▼"}</span>
+      </div>
+      {showSettings&&<div style={{marginTop:12}}>
+        <div style={{display:"flex",gap:12,marginBottom:10,alignItems:"flex-end",flexWrap:"wrap"}}>
+          <div style={{flex:"none",minWidth:160}}>
+            <label style={S.label}>API提供商</label>
+            <select value={apiProvider} onChange={e=>sAP(e.target.value)} style={{...S.sel,width:"100%"}}>
+              <option value="openrouter">OpenRouter (推荐)</option>
+              <option value="anthropic">Anthropic 直连</option>
+            </select>
+          </div>
+          <div style={{flex:1,minWidth:200}}>
+            <label style={S.label}>{apiProvider==="openrouter"?"OpenRouter API Key":"Anthropic API Key"}（选填）</label>
+            <input type="password" value={apiKey} onChange={e=>sAK(e.target.value)} style={S.input} placeholder={apiProvider==="openrouter"?"sk-or-v1-...":"sk-ant-..."}/>
+          </div>
+        </div>
+        <div style={{fontSize:11,color:"var(--text-3)",lineHeight:1.6}}>留空则自动使用离线智能模拟分析。密钥仅在本地浏览器使用。</div>
+      </div>}
+    </div>
+
+    {/* 1. Patient Info */}
+    <Section num="1" title="患者基本信息">
+      <div className="grid-5" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr 1fr",gap:12}}>
+        <div><label style={S.label}>年龄(岁)</label><input type="number" value={age} onChange={e=>sA(e.target.value)} style={S.input} placeholder="如65"/></div>
+        <div><label style={S.label}>体重(kg)</label><input type="number" value={weight} onChange={e=>sW(e.target.value)} style={S.input} placeholder="如70"/></div>
+        <div><label style={S.label}>性别</label><select value={sex} onChange={e=>sSx(e.target.value)} style={S.sel}><option value="">请选择</option><option value="male">男</option><option value="female">女</option></select></div>
+        <div><label style={S.label}>血肌酐({scrU==="umol"?"µmol/L":"mg/dL"})</label><div style={{display:"flex",gap:4}}><input type="number" value={scr} onChange={e=>sSc(e.target.value)} style={{...S.input,flex:1}} placeholder={scrU==="umol"?"如80":"如0.9"} step={scrU==="umol"?1:.1}/><select value={scrU} onChange={e=>sSU(e.target.value)} style={{...S.sel,width:68,flex:"none",fontSize:10}}><option value="umol">µmol/L</option><option value="mgdl">mg/dL</option></select></div></div>
+        <div><label style={S.label}>CrCl (CG)</label><div style={{padding:"9px 11px",background:"var(--card-alt)",border:"1px solid var(--border)",borderRadius:"var(--radius)",fontSize:17,fontWeight:800,textAlign:"center",color:crcl==null?"var(--border)":crcl<30?"var(--red)":crcl<50?"var(--amber)":"var(--green)"}}>{crcl!=null?crcl.toFixed(1):"—"} <span style={{fontSize:10,fontWeight:400,color:"var(--text-3)"}}>mL/min</span></div></div>
+      </div>
+      {crcl!=null&&crcl<30&&<div style={{marginTop:8,padding:"6px 12px",background:"var(--red-bg)",borderRadius:8,fontSize:12,color:"var(--red)",border:"1px solid var(--red-border)"}}>⚠ 重度肾功能不全 — 需专科评估 [EHRA 2021 Table 3]</div>}
+      {crcl!=null&&crcl>=30&&crcl<50&&<div style={{marginTop:8,padding:"6px 12px",background:"var(--amber-bg)",borderRadius:8,fontSize:12,color:"var(--amber)",border:"1px solid var(--amber-border)"}}>⚠ 中度肾功能不全 — EHRA建议额外延长停药1天 [EHRA 2021 Table 4]</div>}
+      {crcl!=null&&drug&&RENAL_RULES[drug]&&(()=>{const r=RENAL_RULES[drug].check(crcl);return r.level!=="normal"?<div style={{marginTop:6,padding:"8px 12px",background:r.level==="contraindication"?"var(--red-bg)":"var(--amber-bg)",borderRadius:8,fontSize:11,lineHeight:1.6,color:r.level==="contraindication"?"var(--red)":"var(--amber)",border:"1px solid "+(r.level==="contraindication"?"var(--red-border)":"var(--amber-border)")}}>
+        <div style={{fontWeight:600,marginBottom:2}}>{PK[drug].name.split(" ")[0]}：{r.level==="contraindication"?"⛔ 禁忌":"⚠ 需关注"}</div>
+        <div>{r.msg.replace(/^[⛔⚠]\s*/,"")}</div>
+        <div style={{fontSize:10,fontStyle:"italic",marginTop:2}}>📖 {r.src}</div>
+      </div>:null})()}
+    </Section>
+
+    {/* 2. Population PK */}
+    <Section num="2" title="人群药动学模型" subtitle="基于种族/人群的PopPK参数校正" badge={<span style={S.tag("var(--purple)","var(--purple-bg)")}>NEW</span>}>
+      <div><label style={S.label}>选择人群PopPK模型</label>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}} className="grid-2">
+          {Object.entries(POPULATIONS).map(([k,p])=>(
+            <div key={k} onClick={()=>sPop(k)} style={{padding:"10px 14px",borderRadius:8,border:pop===k?"2px solid var(--purple)":"1px solid var(--border)",background:pop===k?"var(--purple-bg)":"var(--card)",cursor:"pointer",transition:"all .15s"}}>
+              <div style={{fontSize:13,fontWeight:pop===k?700:500,color:pop===k?"var(--purple)":"var(--text)"}}>{p.label}</div>
+              <div style={{fontSize:10,color:"var(--text-3)",marginTop:2}}>{p.desc}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+      {drug&&<div style={{marginTop:10,padding:"12px 14px",background:pop==="western"?"var(--card-alt)":"var(--purple-bg)",border:"1px solid "+(pop==="western"?"var(--border)":"var(--purple-border)"),borderRadius:8,fontSize:11,color:"var(--text-2)",lineHeight:1.6}}>
+        <div style={{fontWeight:600,marginBottom:8,fontSize:12}}>📊 {POPULATIONS[pop].label} · {PK[drug]?.name.split(" ")[0]}：CL/F×{POPULATIONS[pop].adj[drug].cl.toFixed(2)}，V/F×{POPULATIONS[pop].adj[drug].v.toFixed(2)}</div>
+        <div style={{display:"flex",flexDirection:"column",gap:6}}>
+          {POPULATIONS[pop].adj[drug].params?.map((p,i)=>(
+            <div key={i} style={{padding:"8px 10px",background:"var(--card)",borderRadius:6,border:"1px solid var(--border)"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:3}}>
+                <span style={{fontWeight:600,color:"var(--purple)",fontSize:11}}>{p.param}</span>
+                {p.ratio!=="—"&&<span style={{fontSize:10,padding:"1px 8px",borderRadius:10,background:"var(--purple-bg)",color:"var(--purple)",border:"1px solid var(--purple-border)",fontWeight:600}}>校正系数 {p.ratio}</span>}
+              </div>
+              <div style={{fontSize:11,color:"var(--text)",marginBottom:3}}>{p.value}</div>
+              <div style={{fontSize:10,color:"var(--text-3)"}}>{p.note}</div>
+              <div style={{fontSize:9,color:"var(--purple)",marginTop:2,fontStyle:"italic"}}>📖 {p.src}</div>
+            </div>
+          ))}
+        </div>
+      </div>}
+    </Section>
+
+    {/* 3. Drug */}
+    <Section num="3" title="用药方案">
+      <div className="grid-3" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
+        <div><label style={S.label}>药物</label><div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{Object.entries(PK).map(([k,m])=><button key={k} onClick={()=>sD(k)} style={{...S.btn(drug===k),fontSize:11}}>{m.name.split(" ")[0]}</button>)}</div></div>
+        <div><label style={S.label}>剂量方案</label><select value={doseIdx} onChange={e=>sDI(e.target.value)} style={S.sel} disabled={!drug}><option value="">请选择</option>{drug&&PK[drug].doses.map((d,i)=><option key={i} value={i}>{d.l}</option>)}</select></div>
+        <div><label style={S.label}>距末次给药(h)</label><input type="number" value={hrsLast} onChange={e=>sHL(e.target.value)} style={S.input} placeholder="如36" step={.5}/></div>
+      </div>
+      {drug&&<div style={{marginTop:8,display:"flex",gap:6,flexWrap:"wrap"}}>
+        <span style={S.tag("var(--blue)")}>t½ {PK[drug].hlR[0]}-{PK[drug].hlR[1]}h</span>
+        <span style={S.tag("var(--text-3)")}>肾排泄 {(PK[drug].renalF*100).toFixed(0)}%</span>
+        <span style={S.tag("var(--text-2)")}>{PK[drug].metab}</span>
+      </div>}
+    </Section>
+
+    {/* 4. Hepatic + DDI */}
+    <Section num="4" title="肝功能 & 药物相互作用" subtitle="" badge={<span style={S.tag("var(--red)","var(--red-bg)")}>高优先级</span>}>
+      <div className="grid-2" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+        <div>
+          <label style={S.label}>肝功能 (Child-Pugh分级)</label>
+          <select value={hepatic} onChange={e=>sHep(e.target.value)} style={S.sel}>
+            {Object.entries(HEPATIC).map(([k,v])=><option key={k} value={k}>{v.label}{v.cp!=="N/A"?" ("+v.cp+")":""}</option>)}
+          </select>
+          {drug&&hepatic!=="none"&&HEPATIC_RULES[drug]?.[hepatic]&&<div style={{marginTop:8,padding:"8px 12px",borderRadius:8,fontSize:12,lineHeight:1.6,
+            background:HEPATIC_RULES[drug][hepatic].ok?"var(--amber-bg)":"var(--red-bg)",
+            border:"1px solid "+(HEPATIC_RULES[drug][hepatic].ok?"var(--amber-border)":"var(--red-border)"),
+            color:HEPATIC_RULES[drug][hepatic].ok?"var(--amber)":"var(--red)"}}>
+            {HEPATIC_RULES[drug][hepatic].msg}
+          </div>}
+        </div>
+        <div>
+          <label style={S.label}>合并用药 (可多选，点击选择/取消)</label>
+          {drug&&DDI[drug]?<div style={{display:"flex",flexDirection:"column",gap:5,maxHeight:280,overflowY:"auto",padding:2}}>
+            {Object.entries(DDI[drug]).map(([k,d])=>{
+              const sel=ddis.indexOf(k)!==-1;
+              const warnC=d.warn==="high"?"#dc2626":d.warn==="medium"?"#d97706":"#2563eb";
+              const warnBg=d.warn==="high"?"#fef2f2":d.warn==="medium"?"#fffbeb":"#eff6ff";
+              return(<div key={k} role="button" tabIndex={0}
+                onPointerDown={e=>{e.stopPropagation()}}
+                onClick={e=>{e.stopPropagation();e.preventDefault();sDDIs(prev=>{const has=prev.indexOf(k)!==-1;return has?prev.filter(x=>x!==k):[...prev,k]})}}
+                style={{padding:"10px 12px",borderRadius:8,border:sel?"2px solid "+warnC:"1px solid #e2e8f0",background:sel?warnBg:"#fff",cursor:"pointer",WebkitTapHighlightColor:"transparent",userSelect:"none",touchAction:"manipulation"}}>
+                <div style={{fontSize:13,fontWeight:sel?700:400,color:"#1e293b"}}>{sel?"✓ ":"○ "}{d.label}</div>
+                <div style={{fontSize:10,color:"#94a3b8",marginTop:3}}>{d.examples}</div>
+                <div style={{fontSize:10,color:warnC,marginTop:1,fontWeight:500}}>{d.effect}</div>
+              </div>)
+            })}
+          </div>:<div style={{padding:"12px",background:"#f8fafc",borderRadius:8,border:"1px dashed #cbd5e1",textAlign:"center"}}>
+            <div style={{fontSize:12,color:"#94a3b8"}}>⬆ 请先在上方「第3步 用药方案」中选择药物</div>
+            <div style={{fontSize:11,color:"#cbd5e1",marginTop:4}}>选择药物后将显示该药物相关的DDI选项</div>
+          </div>}
+        </div>
+      </div>
+    </Section>
+
+    {/* 5. TDM */}
+    <Section num="5" title="药物浓度监测 (TDM)" badge={<span style={{marginLeft:"auto",...S.tag(useM?"var(--green)":"var(--text-3)",useM?"var(--green-bg)":"var(--card-alt)")}}>{useM?"✓ 实测值优先":"模型预测"}</span>}>
+      <div className="grid-3" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:12}}>
+        <div><label style={S.label}>检测方法/平台</label><select value={kit} onChange={e=>sK(e.target.value)} style={S.sel}>{Object.entries(KITS).map(([k,v])=><option key={k} value={k}>{v.name}</option>)}</select></div>
+        <div><label style={S.label}>{KITS[kit].method==="lcmsms"?"实测药物浓度(ng/mL)":"实测Anti-Xa活性(ng/mL)"}</label><input type="number" value={mVal} onChange={e=>sMV(e.target.value)} style={S.input} placeholder="留空则使用模型预测" step={.1}/></div>
+        <div style={{display:"flex",alignItems:"flex-end"}}><button onClick={()=>sUM(!useM)} style={{...S.btn(useM),padding:"9px 18px"}}>{useM?"✓ 优先实测值":"○ 切换为实测值"}</button></div>
+      </div>
+      <div style={{marginTop:6,fontSize:11,color:"var(--text-3)"}}>
+        {KITS[kit].notes} · LOQ: {KITS[kit].loq} ng/mL
+      </div>
+    </Section>
+
+    {/* 6. Surgery */}
+    <Section num="6" title="手术信息">
+      <div className="grid-2" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>
+        <div><label style={S.label}>出血风险分级 (ISTH/EHRA)</label><select value={sRisk} onChange={e=>sSR(e.target.value)} style={S.sel}><option value="">请选择</option>{Object.entries(SR).map(([k,v])=><option key={k} value={k}>{v.label}</option>)}</select></div>
+        <div><label style={S.label}>紧急程度</label><div style={{display:"flex",gap:6,flexWrap:"wrap"}}>{Object.entries(URG).map(([k,v])=><button key={k} onClick={()=>sU(k)} style={{...S.btn(urg===k),borderColor:urg===k?v.color:undefined,color:urg===k?v.color:"var(--text-3)"}}>{v.label}</button>)}</div></div>
+      </div>
+      {sRisk&&<div style={{marginTop:10}}>
+        {/* Procedures list */}
+        <div style={{padding:"10px 14px",background:"var(--card-alt)",borderRadius:8,border:"1px solid var(--border)",marginBottom:8}}>
+          <div style={{fontSize:12,fontWeight:600,color:"var(--text)",marginBottom:6}}>该风险等级包含的手术类型：</div>
+          <div style={{display:"flex",flexWrap:"wrap",gap:4}}>{SR[sRisk].procedures.map((p,i)=><span key={i} style={{fontSize:10,padding:"2px 8px",borderRadius:12,background:sRisk==="high"?"var(--red-bg)":sRisk==="moderate"?"var(--amber-bg)":"var(--blue-bg)",color:sRisk==="high"?"var(--red)":sRisk==="moderate"?"var(--amber)":"var(--blue)",border:"1px solid "+(sRisk==="high"?"var(--red-border)":sRisk==="moderate"?"var(--amber-border)":"var(--blue-border)")}}>{p}</span>)}</div>
+        </div>
+        {/* Threshold evidence */}
+        <div style={{padding:"10px 14px",background:"var(--card-alt)",borderRadius:8,border:"1px solid var(--border)",fontSize:11,lineHeight:1.7}}>
+          <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:4}}>
+            <span style={{fontWeight:700,color:"var(--amber)",fontSize:13}}>安全阈值: &lt;{SR[sRisk].th} ng/mL</span>
+          </div>
+          <div style={{color:"var(--text-2)",marginBottom:4}}><strong>停药建议：</strong>{SR[sRisk].rec}</div>
+          <div style={{fontSize:10,color:"var(--purple)",fontStyle:"italic",marginBottom:2}}>📖 阈值依据：{SR[sRisk].thSrc}</div>
+          <div style={{fontSize:10,color:"var(--purple)",fontStyle:"italic",marginBottom:2}}>📖 停药依据：{SR[sRisk].stopSrc}</div>
+          <div style={{fontSize:10,color:"var(--text-3)",marginTop:4,padding:"4px 8px",background:"var(--card)",borderRadius:4,border:"1px solid var(--border)"}}>📊 PAUSE数据：{SR[sRisk].pauseData}</div>
+        </div>
+      </div>}
+    </Section>
+
+    {/* Action */}
+    <div style={{textAlign:"center",padding:"4px 0 16px",display:"flex",gap:12,justifyContent:"center"}} className="no-print">
+      <button onClick={run} disabled={!ok} style={S.bb(ok)}>{ok?"▶ 生成决策建议":"请先完整填写以上信息"}</button>
+      <button onClick={reset} style={{...S.bb(true),background:"var(--card)",color:"var(--text-3)",border:"1px solid var(--border)"}}>↺ 清空</button>
+    </div>
+
+    {/* ═══ RESULTS ═══ */}
+    {showDec&&dec&&<div className="fade-in">
+      {/* Rule Engine Result */}
+      <div style={{...S.card,border:"1px solid var(--blue-border)",background:"#fafcff"}}>
+        <div style={S.sec}><span style={S.nb("var(--amber-bg)","var(--amber)","var(--amber-border)")}>★</span>规则引擎判定 <span style={{marginLeft:"auto",fontSize:11,color:"var(--text-3)",fontWeight:400}}>基于指南 · {POPULATIONS[pop].label}</span></div>
+        <div className="grid-4" style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr 1fr",gap:10,marginBottom:16}}>
+          <div style={S.st}><div style={{...S.sv,color:"var(--blue)"}}>{dec.pred.toFixed(1)}</div><div style={S.sl}>PopPK预测 ng/mL</div></div>
+          <div style={S.st}><div style={{...S.sv,color:dec.ddiFactor!==1.0?"var(--amber)":"var(--border)"}}>{dec.ddiFactor!==1.0?dec.predAdj.toFixed(1):(useM&&mNg?mNg.toFixed(1):"—")}</div><div style={S.sl}>{dec.ddiFactor!==1.0?"DDI校正后":(useM&&mNg?(KITS[kit].method==="lcmsms"?"实测浓度":"实测Anti-Xa"):"实测值")}</div></div>
+          <div style={S.st}><div style={{...S.sv,color:"var(--amber)"}}>{dec.th}</div><div style={S.sl}>安全阈值</div></div>
+          <div style={S.st}><div style={{...S.sv,color:"var(--purple)"}}>{dec.hl.toFixed(1)}</div><div style={S.sl}>半衰期 h</div></div>
+        </div>
+        <div style={{textAlign:"center",marginBottom:16}}><div style={S.rb(dec.rl)}>{dec.rl}</div></div>
+        <div style={{padding:14,background:"var(--card-alt)",borderRadius:8,marginBottom:12,border:"1px solid var(--border)"}}>
+          <div style={{fontSize:13,color:"var(--text)",lineHeight:1.7}}>{dec.rec}</div>
+          {dec.det.length>0&&<div style={{marginTop:8}}>{dec.det.map((d,i)=><div key={i} style={{fontSize:12,color:"var(--text-2)",padding:"3px 0 3px 14px",position:"relative",lineHeight:1.6}}><span style={{position:"absolute",left:0,color:"var(--text-3)"}}>•</span>{d}</div>)}</div>}
+        </div>
+        {dec.gl.length>0&&<div style={{padding:12,background:"var(--blue-bg)",border:"1px solid var(--blue-border)",borderRadius:8,marginBottom:12}}>
+          <div style={{fontSize:11,fontWeight:600,color:"var(--blue)",marginBottom:6}}>📖 指南依据</div>
+          {dec.gl.map((g,i)=><div key={i} style={{fontSize:11,color:"var(--text-2)",padding:"2px 0 2px 12px",position:"relative",lineHeight:1.5}}><span style={{position:"absolute",left:0,color:"var(--blue)"}}>›</span>{g}</div>)}
+        </div>}
+        <Chart cd={curve} th={dec.th} tL={+hrsLast} mc={mNg} um={useM}/>
+        <div style={{display:"flex",gap:14,marginTop:8,justifyContent:"center",fontSize:10,color:"var(--text-3)"}}><span style={{color:"var(--blue)"}}>━ PopPK曲线</span><span style={{color:"var(--amber)"}}>╌ 安全阈值</span><span style={{color:"var(--purple)"}}>┆ 当前时刻</span>{useM&&mNg&&<span style={{color:"var(--red)"}}>● 实测值</span>}</div>
+        <div style={{height:1,background:"var(--border)",margin:"14px 0"}}/>
+        <div style={{fontSize:10,color:"var(--text-3)"}}>CG-CrCl={crcl.toFixed(1)} · CL/F={dec.cl.toFixed(2)}L/h · V/F={dec.v.toFixed(1)}L · t½={dec.hl.toFixed(1)}h · {dec.src} · 人群={POPULATIONS[pop].label}</div>
+      </div>
+
+      {/* DDI warnings card */}
+      {dec.ddiWarnings&&dec.ddiWarnings.length>0&&<div style={{...S.card,border:"1px solid var(--amber-border)",background:"var(--amber-bg)"}}>
+        <div style={S.sec}><span style={S.nb("var(--amber-bg)","var(--amber)","var(--amber-border)")}>⚡</span>药物相互作用对决策的影响</div>
+        {dec.ddiWarnings.map((w,i)=><div key={i} style={{padding:"10px 14px",marginBottom:8,borderRadius:8,background:"var(--card)",border:"1px solid "+(w.warn==="high"?"var(--red-border)":"var(--border)"),fontSize:12,lineHeight:1.7}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
+            <span style={{fontWeight:700,color:w.warn==="high"?"var(--red)":"var(--amber)",fontSize:13}}>{w.label}</span>
+            <span style={{fontSize:10,padding:"2px 8px",borderRadius:10,background:w.warn==="high"?"var(--red-bg)":"var(--amber-bg)",color:w.warn==="high"?"var(--red)":"var(--amber)",fontWeight:600,border:"1px solid "+(w.warn==="high"?"var(--red-border)":"var(--amber-border)")}}>{w.effect}</span>
+          </div>
+          {w.factor!==1.0&&<div style={{padding:"4px 8px",background:"var(--card-alt)",borderRadius:4,fontSize:11,color:"var(--text)",marginBottom:4,border:"1px solid var(--border)"}}>浓度校正因子: ×{w.factor.toFixed(2)} {w.factor>1?"(模型预测浓度上调"+((w.factor-1)*100).toFixed(0)+"%)":"(模型预测浓度下调"+((1-w.factor)*100).toFixed(0)+"%)"}</div>}
+          <div style={{color:"var(--text)",fontSize:12,marginBottom:4}}><strong style={{color:"var(--text-2)"}}>→ 围手术期决策影响：</strong>{w.action.replace("围手术期决策影响：","")}</div>
+          <div style={{fontSize:10,color:"var(--purple)",fontStyle:"italic"}}>📖 {w.src}</div>
+        </div>)}
+      </div>}
+
+      {/* AI Analysis */}
+      <div style={{...S.card,border:aiMode==="ai"?"1px solid var(--purple-border)":"1px solid var(--border)",background:aiMode==="ai"?"var(--purple-bg)":"var(--card)"}} className="no-print">
+        <div style={{display:"flex",alignItems:"center",cursor:"pointer",userSelect:"none"}} onClick={()=>!aiLoading&&sAO(!aiOpen)}>
+          <span style={S.nb("var(--purple-bg)","var(--purple)","var(--purple-border)")}>AI</span>
+          <span style={{fontSize:14,fontWeight:600,color:"var(--text)",marginLeft:8}}>AI深度分析</span>
+          {aiLoading&&<span className="ai-loading" style={{marginLeft:12,color:"var(--purple)"}}><span>●</span><span>●</span><span>●</span></span>}
+          {!aiLoading&&aiText&&<span style={{marginLeft:12,...S.tag(aiMode==="ai"?"var(--purple)":"var(--green)",aiMode==="ai"?"var(--purple-bg)":"var(--green-bg)")}}>{aiMode==="ai"?"AI模型推理":"规则智能模拟"}</span>}
+          <span style={{marginLeft:"auto",fontSize:11,color:"var(--text-3)"}}>{aiOpen?"▲":"▼ 展开"}</span>
+        </div>
+        {aiOpen&&!aiLoading&&aiText&&<div style={{marginTop:14}} className="fade-in">
+          <div style={{fontSize:13,color:"var(--text)",lineHeight:2,whiteSpace:"pre-wrap"}}>{aiText}</div>
+          {aiMode==="fallback"&&<div style={{marginTop:12,padding:"8px 12px",background:"var(--amber-bg)",borderRadius:8,fontSize:11,color:"var(--amber)",border:"1px solid var(--amber-border)"}}>💡 当前为离线智能模拟分析。配置AI密钥后可获得更深度的推理分析。</div>}
+        </div>}
+      </div>
+
+      {/* Actions */}
+      <div style={{display:"flex",gap:10,justifyContent:"center",padding:"4px 0 16px",flexWrap:"wrap"}} className="no-print">
+        <button onClick={save} style={{padding:"10px 24px",borderRadius:8,fontSize:13,fontWeight:600,cursor:"pointer",border:"none",background:"var(--green)",color:"#fff"}}>✓ 保存至历史记录</button>
+        <button onClick={dlSum} style={{padding:"10px 24px",borderRadius:8,fontSize:13,fontWeight:600,cursor:"pointer",border:"1px solid var(--blue-border)",background:"var(--card)",color:"var(--blue)"}}>↓ 下载决策报告</button>
+      </div>
+    </div>}
+
+    {/* History */}
+    {history.length>0&&<div style={S.card} className="no-print">
+      <div style={{...S.sec,justifyContent:"space-between"}}><div style={{display:"flex",alignItems:"center",gap:8}}><span style={S.nb("var(--green-bg)","var(--green)","var(--green-border)")}>H</span>历史记录({history.length}条)</div></div>
+      <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12}}><thead><tr style={{background:"var(--card-alt)"}}>{["#","时间","患者","药物","人群","CrCl","手术风险","预测浓度","结论"].map(h=><th key={h} style={{padding:"8px 6px",textAlign:"left",borderBottom:"2px solid var(--border)",color:"var(--text-2)",fontWeight:500,whiteSpace:"nowrap"}}>{h}</th>)}</tr></thead>
+      <tbody>{history.map((r,i)=>{const p=r.inputs,d=r.decision;
+        return<tr key={r.id} style={{borderBottom:"1px solid #f1f5f9"}}><td style={{padding:6}}>{i+1}</td><td style={{padding:6,whiteSpace:"nowrap"}}>{r.time}</td><td style={{padding:6}}>{(p.sex==="male"?"男":"女")+p.age+"岁 "+p.weight+"kg"}</td><td style={{padding:6}}>{PK[p.drug]?.name.split(" ")[0]+" "+PK[p.drug]?.doses[+p.doseIdx]?.l}</td><td style={{padding:6,fontSize:10}}>{POPULATIONS[p.population]?.label.split(" ")[0]}</td><td style={{padding:6}}>{r.crcl.toFixed(1)}</td><td style={{padding:6}}>{SR[p.surgeryRisk].label}</td><td style={{padding:6}}>{d.pred.toFixed(1)}</td><td style={{padding:6}}><span style={S.rb(d.rl)}>{d.rl}</span></td></tr>})}</tbody></table></div>
+    </div>}
+
+    <div style={{textAlign:"center",padding:"12px 0",fontSize:10,color:"var(--text-3)"}}>
+      中国药师协会第九届药学服务创新大赛 · A类（AI+药学）<br/>
+      PopPK人群差异校正：Pharmaceutics 2023;15(2):588 · Acta Pharm Sin 2022;43:2723 · Clin Pharmacokinet 2022;61:881<br/>
+      本系统为研究性原型，决策建议仅供参考
+    </div>
+  </div>);
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
